@@ -20,6 +20,7 @@ import kursach011_eof as eof
 from kursach011_modules.annual_forecast import ANNUAL_FORECAST_MODE
 from kursach011_modules.forecast_engine import mark_prediction_source
 from kursach011_modules.project_settings import cru_csv_path, validation_filename
+from tests import CODE_DIR
 
 
 def write_validation(root, dataset, variable, rows):
@@ -58,7 +59,7 @@ if hidden:
         result = subprocess.run(
             [sys.executable, '-B', '-X', 'utf8', '-c', script, 'kursach011', 'kursach011_analytics',
              'kursach011_cross_correlation', 'kursach011_eof', 'kursach011_forecast_report', 'kursach011_lstm'],
-            cwd=Path(__file__).resolve().parent, capture_output=True, encoding='utf-8', check=False,
+            cwd=CODE_DIR, capture_output=True, encoding='utf-8', check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 

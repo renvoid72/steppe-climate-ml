@@ -7,6 +7,7 @@
 - [`code/kursach011.py`](code/kursach011.py) — основная точка входа для подготовки данных, прогнозирования, валидации и визуализации.
 - [`code/kursach011_modules/`](code/kursach011_modules/) — загрузчики Meteostat и CRU TS, расчёт прогнозов, подбор параметров и построение карт.
 - [`code/`](code/) — дополнительные скрипты для LSTM, EOF/PCA, корреляционного анализа и подготовки отчётов.
+- [`tests/`](tests/) — регрессионные тесты.
 
 ## Локальные данные
 
@@ -50,7 +51,7 @@ python -c "import torch; print(torch.__version__)"
 Активируй `.venv` с установленными зависимостями и PyTorch. Из корня проекта выполни команду.
 
 ```console
-python -m unittest discover -s code -p "test_*.py" -b
+python -m unittest discover -s tests -t . -p "test_*.py" -b
 ```
 
 Тесты используют небольшие синтетические данные. Сверки локальных архивов CRU включаются отдельно через `STEPPE_CHECK_LOCAL_CRU=1`.
@@ -73,7 +74,7 @@ python code/prepare_cru.py
 
 ```cmd
 set "STEPPE_CHECK_LOCAL_CRU=1"
-python -m unittest discover -s code -p "test_prepare_cru.py"
+python -m unittest discover -s tests -t . -p "test_prepare_cru.py"
 set "STEPPE_CHECK_LOCAL_CRU="
 ```
 
