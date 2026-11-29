@@ -45,6 +45,16 @@ python -c "import torch; print(torch.__version__)"
 
 Варианты сборок для других устройств перечислены в [инструкции PyTorch](https://pytorch.org/get-started/previous-versions/).
 
+## Быстрые тесты
+
+Активируй `.venv` с установленными зависимостями и PyTorch. Из корня проекта выполни команду.
+
+```console
+python -m unittest discover -s code -p "test_*.py" -b
+```
+
+Тесты используют небольшие синтетические данные. Сверки локальных архивов CRU включаются отдельно через `STEPPE_CHECK_LOCAL_CRU=1`.
+
 ## Подготовка CRU TS 4.10
 
 С установленными зависимостями и сохранённым `meteo_ru/stations_coords.txt` выполни из корня проекта.
