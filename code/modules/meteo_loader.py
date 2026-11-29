@@ -9,24 +9,70 @@
   и не потеряется при сохранении.
 """
 import logging
-
-import matplotlib
-matplotlib.use('Agg')
-
-import geopandas as gpd
-import pandas as pd
-import numpy as np
-from meteostat import Stations, Daily
-from shapely.geometry import Point
+import time
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import matplotlib.pyplot as plt
-import time 
+
+import numpy as np
+import pandas as pd
 
 logger = logging.getLogger(__name__)
 
 SOURCE_FLAGS = ['tmin_flag', 'tavg_flag', 'tmax_flag', 'prcp_flag']
+
+
+MAX_DTR_MISSING_DAYS = 5
+MAX_DTR_MISSING_RUN = 3
+
+
+def meteo_input_files(base_dir):
+    meteo_dir = base_dir / 'meteo_ru'
+    return meteo_dir / 'all_steppe_data.txt', meteo_dir / 'stations_coords.txt'
+
+
+def load_monthly_meteo(data_path, coords_path):
+    """Читает суточные данные METEO_RU и агрегирует их по станции и месяцу."""
+    columns = ['WMO', 'Year', 'Month', 'Day', 'Quality', 'Tmin', 'Tavg', 'Tmax', 'Precip']
+    daily = pd.read_csv(data_path, sep=r'\s+', names=columns, na_values=[-999.9])
+    calendar_columns = ['Year', 'Month', 'Day']
+    dates = pd.to_datetime(daily[calendar_columns])
+    if dates.isna().any() or daily.duplicated(['WMO', *calendar_columns]).any():
+        raise ValueError('В суточных данных METEO_RU нужны уникальные даты для каждой станции')
+    daily['DaysInMonth'] = dates.dt.days_in_month
+    daily['DTR'] = daily['Tmax'] - daily['Tmin']
+
+    coords = pd.read_csv(coords_path, sep=r'\s+')
+    daily['Latitude'] = daily['WMO'].map(dict(zip(coords['WMO'], coords['Lat'])))
+    daily['Longitude'] = daily['WMO'].map(dict(zip(coords['WMO'], coords['Lon'])))
+
+    month_keys = ['WMO', 'Year', 'Month', 'Latitude', 'Longitude']
+    monthly = daily.groupby(month_keys).agg(
+        DTR=('DTR', 'mean'),
+        Precip=('Precip', 'sum'),
+        DTRDays=('DTR', 'count'),
+        PrecipDays=('Precip', 'count'),
+        DaysInMonth=('DaysInMonth', 'first'),
+    )
+    days_in_month = monthly['DaysInMonth']
+    monthly['Precip'] = monthly['Precip'].where(monthly['PrecipDays'].eq(days_in_month))
+
+    available_dtr = daily.loc[daily['DTR'].notna(), [*month_keys, 'Day']].sort_values(
+        [*month_keys, 'Day']
+    )
+    # Разрыв перед первым известным днём считается от начала календарного месяца.
+    day_steps = available_dtr.groupby(month_keys, sort=False)['Day'].diff()
+    available_dtr['GapBefore'] = day_steps.fillna(available_dtr['Day']) - 1
+    gaps = available_dtr.groupby(month_keys, sort=False).agg(
+        MaxGapBefore=('GapBefore', 'max'), LastDay=('Day', 'max')
+    ).reindex(monthly.index)
+    dtr_complete = (
+        (days_in_month - monthly['DTRDays']).le(MAX_DTR_MISSING_DAYS)
+        & gaps['MaxGapBefore'].le(MAX_DTR_MISSING_RUN)
+        & (days_in_month - gaps['LastDay']).le(MAX_DTR_MISSING_RUN)
+    )
+    monthly['DTR'] = monthly['DTR'].where(dtr_complete)
+    return monthly[['DTR', 'Precip']].reset_index()
 
 
 def summarize_daily_sources(daily):
@@ -73,11 +119,10 @@ class SteppeClimateLoader:
         if not self.path_countries.exists():
              self.path_countries = self.base_dir / "maps" / "ne_10m_admin_0_countries.shp"
              
-        self.out_dir = self.base_dir / "meteo_ru"
+        self.file_data, self.file_coords = meteo_input_files(self.base_dir)
+        self.out_dir = self.file_data.parent
         self.out_dir.mkdir(parents=True, exist_ok=True)
         
-        self.file_data = self.out_dir / "all_steppe_data.txt"      
-        self.file_coords = self.out_dir / "stations_coords.txt"    
         self.file_sources = self.out_dir / "daily_sources.csv"
         self.file_source_summary = self.out_dir / "daily_source_summary.csv"
         self.file_map_png = self.out_dir / "stations_final_map.png"
@@ -98,6 +143,8 @@ class SteppeClimateLoader:
             if not path.is_file():
                 raise FileNotFoundError(f'Не найден ГИС-слой: {path}')
 
+        import geopandas as gpd
+
         print("  - Загрузка карт...")
         eco_gdf = gpd.read_file(self.path_eco)
         countries = gpd.read_file(self.path_countries)
@@ -114,6 +161,10 @@ class SteppeClimateLoader:
         print("  -> Маска готова.")
 
     def step_2_find_stations(self):
+        import geopandas as gpd
+        from meteostat import Stations
+        from shapely.geometry import Point
+
         print("\n[ШАГ 2] Поиск метеостанций...")
         stations = Stations()
         stations = stations.region('RU')
@@ -132,6 +183,8 @@ class SteppeClimateLoader:
         print(f"  -> Найдено {len(self.target_stations)} станций в целевой зоне.")
 
     def step_3_download_data(self):
+        from meteostat import Daily
+
         print("\n[ШАГ 3] Скачивание и обработка данных...")
         
         all_dfs = []
@@ -268,6 +321,11 @@ class SteppeClimateLoader:
     def step_5_visualize(self):
         print("\n[ШАГ 5] Генерация карты с РЕАЛЬНЫМ рельефом (ETOPO1)...")
         if self.final_meta.empty: return
+
+        import geopandas as gpd
+        import matplotlib
+        matplotlib.use('Agg')
+        import matplotlib.pyplot as plt
 
         try:
             import rioxarray  # Регистрирует accessor .rio.

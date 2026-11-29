@@ -22,7 +22,8 @@ from modules.forecast_metrics import (
     calculate_climatology_comparison, format_forecast_metrics, regional_forecast_summary, station_month_climatology,
 )
 from modules.annual_forecast import FORECAST_MONTHS
-from modules.meteo_data import load_monthly_meteo
+from modules.cru_loader import load_monthly_cru
+from modules.meteo_loader import load_monthly_meteo, meteo_input_files
 from modules.project_settings import (
     ANALYSIS_YEAR, CRU_VERSION, VALIDATION_START_YEAR, VALIDATION_END_YEAR, VALIDATION_PERIOD,
     cru_csv_path, results_dir, validation_filename,
@@ -188,8 +189,7 @@ def load_full_fact_data():
     fact_datasets = {}
 
     # 1. Метеостанции РФ
-    meteo_txt = PROJECT_DIR / "meteo_ru" / "all_steppe_data.txt"
-    coords_txt = PROJECT_DIR / "meteo_ru" / "stations_coords.txt"
+    meteo_txt, coords_txt = meteo_input_files(PROJECT_DIR)
     if meteo_txt.exists() and coords_txt.exists():
         print(f"   Загрузка фактических данных METEO_RU (1960-{ANALYSIS_YEAR} гг.)...")
         df_meteo_monthly = load_monthly_meteo(meteo_txt, coords_txt)
@@ -203,7 +203,7 @@ def load_full_fact_data():
     cru_csv = cru_csv_path(PROJECT_DIR)
     if cru_csv.exists():
         print(f"   Загрузка фактических данных CRU TS {CRU_VERSION} (1901-{ANALYSIS_YEAR} гг.)...")
-        df_cru = pd.read_csv(cru_csv)
+        df_cru = load_monthly_cru(cru_csv)
         df_cru = df_cru.loc[df_cru['Year'] <= ANALYSIS_YEAR].copy()
         df_cru['Region'] = df_cru['Longitude'].apply(get_macroregion)
         fact_datasets['CRU_CEDA'] = df_cru

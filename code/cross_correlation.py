@@ -15,11 +15,13 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
-from modules.forecast_engine import forecast_input_files, read_validation_csv
+from modules.cru_loader import load_monthly_cru
+from modules.forecast_engine import read_validation_csv
 from modules.forecast_metrics import pearson_correlation
-from modules.meteo_data import load_monthly_meteo
+from modules.meteo_loader import load_monthly_meteo, meteo_input_files
+from modules.monthly_features import with_monthly_dates
 from modules.project_settings import (
-    VALIDATION_END_YEAR, VALIDATION_PERIOD, VALIDATION_START_YEAR, results_dir, validation_filename,
+    VALIDATION_END_YEAR, VALIDATION_PERIOD, VALIDATION_START_YEAR, cru_csv_path, results_dir, validation_filename,
 )
 
 # --- КОНСТАНТЫ ПУТЕЙ ---
@@ -131,12 +133,11 @@ class CrossCorrelationAnalyzer(BaseVisualizer):
     def load_and_merge_data(self):
         """Сопоставляет METEO_RU с наблюдениями и прогнозами CRU по станции и месяцу."""
         print(f"\n2. Сопоставление месячных рядов за {VALIDATION_PERIOD} гг...")
-        meteo = load_monthly_meteo(*forecast_input_files(self.base_dir, 'METEO_RU'))
-        meteo = validation_months(meteo.assign(Date=pd.to_datetime(meteo[['Year', 'Month']].assign(day=1))))
-        cru_path, = forecast_input_files(self.base_dir, 'CRU_CEDA')
+        meteo = load_monthly_meteo(*meteo_input_files(self.base_dir))
+        meteo = validation_months(with_monthly_dates(meteo))
+        cru_path = cru_csv_path(self.base_dir)
         if cru_path.is_file():
-            cru = pd.read_csv(cru_path)
-            cru = validation_months(cru.assign(Date=pd.to_datetime(cru[['Year', 'Month']].assign(day=1))))
+            cru = validation_months(with_monthly_dates(load_monthly_cru(cru_path)))
         else:
             print(f"   Фактические ряды CRU недоступны: {cru_path}. Запустите code/modules/prepare_cru.py.")
             cru = meteo.iloc[:0]

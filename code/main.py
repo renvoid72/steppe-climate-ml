@@ -6,7 +6,7 @@ import sys
 current_dir = Path(__file__).resolve().parent
 sys.path.append(str(current_dir))
 
-from modules.meteo_loader import SteppeClimateLoader
+from modules.meteo_loader import SteppeClimateLoader, meteo_input_files
 from modules.forecast_engine import StandardForecaster, LongTermValidator
 from modules.project_settings import ANALYSIS_YEAR, VALIDATION_START_YEAR, VALIDATION_END_YEAR, results_dir
 from modules.visualizer import StandardForecastVisualizer, ValidationVisualizer
@@ -23,7 +23,7 @@ def main(argv=None):
     print("\n>>> СТАРТ ИНФОРМАЦИОННОЙ СИСТЕМЫ <<<\n")
     
     # 1. ETL (Если нужно)
-    meteo_file = Path(PROJECT_DIR) / "meteo_ru" / "all_steppe_data.txt"
+    meteo_file, _ = meteo_input_files(PROJECT_DIR)
     if not meteo_file.exists():
         SteppeClimateLoader(PROJECT_DIR).run()
     

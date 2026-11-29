@@ -1,17 +1,22 @@
 # -*- coding: utf-8 -*-
-"""Извлечение месячных рядов CRU TS для ближайших к станциям ячеек."""
+"""Чтение и извлечение месячных рядов CRU TS в точках станций."""
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
 import pandas as pd
-import xarray as xr
 
 if __package__:
     from .project_settings import ALIGNED_FILENAME, cru_data_dir
 else:
     from project_settings import ALIGNED_FILENAME, cru_data_dir
+
+
+def load_monthly_cru(csv_path):
+    """Читает готовый станционный CSV CRU TS."""
+    return pd.read_csv(csv_path)
+
 
 class CruDataLoader:
     def __init__(self, base_dir, cru_dir=None):
@@ -35,6 +40,8 @@ class CruDataLoader:
             raise ValueError('В файле координат есть повторяющиеся WMO.')
 
     def extract_data(self):
+        import xarray as xr
+
         stations = self.stations_df
         with xr.open_dataset(self.cru_dtr_path) as dtr_ds, xr.open_dataset(self.cru_pre_path) as pre_ds:
             for axis in ('lat', 'lon', 'time'):

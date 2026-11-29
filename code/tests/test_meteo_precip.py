@@ -2,6 +2,8 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -9,6 +11,23 @@ import pandas as pd
 
 from eof import load_meteo_ru_monthly
 from modules.meteo_loader import SteppeClimateLoader
+
+
+class MonthlyReaderImportTest(unittest.TestCase):
+    def test_readers_import_without_download_and_mapping_libraries(self):
+        script = """
+import sys
+from modules.cru_loader import load_monthly_cru
+from modules.meteo_loader import load_monthly_meteo
+
+unexpected = {'geopandas', 'matplotlib', 'meteostat', 'xarray'}.intersection(sys.modules)
+assert not unexpected, sorted(unexpected)
+"""
+        result = subprocess.run(
+            [sys.executable, '-B', '-X', 'utf8', '-c', script], cwd=Path(__file__).resolve().parents[1],
+            capture_output=True, encoding='utf-8', check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class MeteoPrecipitationTest(unittest.TestCase):
@@ -67,7 +86,7 @@ class MeteoPrecipitationTest(unittest.TestCase):
             {'name': ['Station'], 'latitude': [52.0], 'longitude': [49.0]},
             index=['27995'],
         )
-        with patch('modules.meteo_loader.Daily') as daily_source:
+        with patch('meteostat.Daily') as daily_source:
             daily_source.return_value.fetch.return_value = daily
             self.loader.step_3_download_data()
             daily_source.assert_called_once_with(

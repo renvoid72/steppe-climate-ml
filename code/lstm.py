@@ -23,6 +23,7 @@ from torch.utils.data import TensorDataset, DataLoader
 from modules.annual_forecast import (
     ANNUAL_FORECAST_MODE, annual_prediction_rows, annual_splits, annual_targets, print_monthly_errors,
 )
+from modules.cru_loader import load_monthly_cru
 from modules.forecast_engine import (
     load_forecast_input_snapshot, mark_prediction_source, prepare_monthly_forecast_data,
 )
@@ -62,8 +63,7 @@ for p in [str(CODE_DIR), str(MODULES_DIR), str(PROJECT_DIR)]:
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from modules.meteo_data import load_monthly_meteo
-from modules.meteo_loader import SteppeClimateLoader
+from modules.meteo_loader import SteppeClimateLoader, load_monthly_meteo, meteo_input_files
 
 
 # ==============================================================================
@@ -117,8 +117,7 @@ class LSTMFORECASTENGINE:
     def load_data(self, dataset_name):
         """Загрузка и базовая подготовка климатических данных."""
         if dataset_name == 'METEO_RU':
-            file_path = self.base_dir / "meteo_ru" / "all_steppe_data.txt"
-            coords_path = self.base_dir / "meteo_ru" / "stations_coords.txt"
+            file_path, coords_path = meteo_input_files(self.base_dir)
             
             if not file_path.exists() or not coords_path.exists():
                 print(f"  ОШИБКА: Файлы данных не найдены в {self.base_dir}/meteo_ru")
@@ -131,7 +130,7 @@ class LSTMFORECASTENGINE:
             if not file_path.exists():
                 print(f"  ОШИБКА: Не найден файл {file_path}")
                 return pd.DataFrame()
-            df_monthly = pd.read_csv(file_path)
+            df_monthly = load_monthly_cru(file_path)
         else:
             raise ValueError(f"Неизвестный dataset_name: {dataset_name}")
 
@@ -580,7 +579,7 @@ def main():
         print("="*100)
 
         # 1. Проверка ETL (исходных данных)
-        meteo_file = PROJECT_DIR / "meteo_ru" / "all_steppe_data.txt"
+        meteo_file, _ = meteo_input_files(PROJECT_DIR)
         if not meteo_file.exists():
             SteppeClimateLoader(PROJECT_DIR).run()
 

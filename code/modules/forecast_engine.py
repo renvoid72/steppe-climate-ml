@@ -15,13 +15,14 @@ from pathlib import Path
 from .annual_forecast import (
     ANNUAL_FORECAST_MODE, annual_prediction_rows, annual_splits, annual_targets, prepare_annual_features,
 )
+from .cru_loader import load_monthly_cru
 from .forecast_metrics import (
     calculate_climatology_comparison, format_forecast_metrics, paired_predictions, station_month_climatology,
 )
 from .forecast_metadata import (
     check_forecast_metadata, input_file_state, save_forecast_result, sha256_file, training_split,
 )
-from .meteo_data import load_monthly_meteo
+from .meteo_loader import load_monthly_meteo, meteo_input_files
 from .mlp_diagnostics import MlpDiagnostics
 from .model_parameters import MODEL_PARAMS_FILENAME, MONTHLY_FORECAST_MODE, load_model_parameters
 from .project_settings import CRU_VERSION, cru_csv_path, forecast_filename, mlp_diagnostics_dir, validation_filename
@@ -31,6 +32,7 @@ from .monthly_features import (
     model_feature_columns,
     monthly_splits,
     select_model_rows,
+    with_monthly_dates,
 )
 
 FORECAST_COLUMNS = ['Date', 'WMO', 'Latitude', 'Longitude', 'Forecast', 'Fact', 'Model', 'Target_Var']
@@ -58,13 +60,12 @@ def prepare_monthly_forecast_data(monthly, dataset_name):
     if dataset_name == 'CRU_CEDA':
         required_columns.extend(['DTR', 'Precip'])
     history = monthly.loc[monthly['Year'] >= 1960].dropna(subset=required_columns)
-    return history.assign(Date=pd.to_datetime(history[['Year', 'Month']].assign(day=1)))
+    return with_monthly_dates(history)
 
 
 def forecast_input_files(base_dir, dataset_name):
     if dataset_name == 'METEO_RU':
-        meteo_dir = base_dir / 'meteo_ru'
-        return meteo_dir / 'all_steppe_data.txt', meteo_dir / 'stations_coords.txt'
+        return meteo_input_files(base_dir)
     if dataset_name == 'CRU_CEDA':
         return (cru_csv_path(base_dir),)
     raise ValueError(f'Неизвестный набор данных: {dataset_name}')
@@ -77,7 +78,7 @@ def load_forecast_data(base_dir, dataset_name):
         if not path.is_file():
             print(f'ОШИБКА: Не найден файл {path}')
             return pd.DataFrame()
-    monthly = load_monthly_meteo(*files) if dataset_name == 'METEO_RU' else pd.read_csv(files[0])
+    monthly = load_monthly_meteo(*files) if dataset_name == 'METEO_RU' else load_monthly_cru(files[0])
     history = prepare_monthly_forecast_data(monthly, dataset_name)
     print(f'    Загружено {len(history)} записей.')
     return history
@@ -140,7 +141,8 @@ def files_digest(paths):
 # Хеш фиксируется при импорте, чтобы соответствовать загруженному коду.
 FORECAST_CODE_HASH = files_digest(
     Path(__file__).with_name(name) for name in (
-        'forecast_engine.py', 'meteo_data.py', 'monthly_features.py', 'annual_forecast.py', 'mlp_diagnostics.py',
+        'forecast_engine.py', 'meteo_loader.py', 'cru_loader.py', 'monthly_features.py',
+        'annual_forecast.py', 'mlp_diagnostics.py',
     )
 )
 
