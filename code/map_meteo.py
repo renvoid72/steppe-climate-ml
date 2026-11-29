@@ -7,7 +7,7 @@ import pandas as pd
 current_dir = Path(__file__).resolve().parent
 sys.path.append(str(current_dir))
 
-from kursach011_modules.meteo_loader import SteppeClimateLoader
+from modules.meteo_loader import SteppeClimateLoader
 
 # Корень проекта
 PROJECT_DIR = Path(__file__).resolve().parent.parent

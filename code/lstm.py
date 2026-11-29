@@ -20,27 +20,27 @@ import torch
 import torch.nn as nn
 from torch.utils.data import TensorDataset, DataLoader
 
-from kursach011_modules.annual_forecast import (
+from modules.annual_forecast import (
     ANNUAL_FORECAST_MODE, annual_prediction_rows, annual_splits, annual_targets, print_monthly_errors,
 )
-from kursach011_modules.forecast_engine import (
+from modules.forecast_engine import (
     load_forecast_input_snapshot, mark_prediction_source, prepare_monthly_forecast_data,
 )
-from kursach011_modules.forecast_metadata import save_forecast_result, training_split
-from kursach011_modules.forecast_metrics import (
+from modules.forecast_metadata import save_forecast_result, training_split
+from modules.forecast_metrics import (
     calculate_climatology_comparison, format_forecast_metrics, paired_predictions, station_month_climatology,
 )
-from kursach011_modules.model_parameters import MONTHLY_FORECAST_MODE
-from kursach011_modules.project_settings import (
+from modules.model_parameters import MONTHLY_FORECAST_MODE
+from modules.project_settings import (
     ANALYSIS_YEAR, VALIDATION_START_YEAR, VALIDATION_END_YEAR,
     cru_csv_path, forecast_filename, results_dir, validation_filename,
 )
-from prepare_cru import ensure_cru_csv
+from modules.prepare_cru import ensure_cru_csv
 
 # --- СИСТЕМНЫЕ ПУТИ ---
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 CODE_DIR = PROJECT_DIR / "code"
-MODULES_DIR = CODE_DIR / "kursach011_modules"
+MODULES_DIR = CODE_DIR / "modules"
 
 RESULTS_DIR = results_dir(PROJECT_DIR) / "lstm"
 STD_CSV_DIR = RESULTS_DIR / "standard_forecast" / "csv_data"
@@ -61,8 +61,8 @@ for p in [str(CODE_DIR), str(MODULES_DIR), str(PROJECT_DIR)]:
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from kursach011_modules.meteo_data import load_monthly_meteo
-from kursach011_modules.meteo_loader import SteppeClimateLoader
+from modules.meteo_data import load_monthly_meteo
+from modules.meteo_loader import SteppeClimateLoader
 
 
 # ==============================================================================

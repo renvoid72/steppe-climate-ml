@@ -6,11 +6,11 @@ import sys
 current_dir = Path(__file__).resolve().parent
 sys.path.append(str(current_dir))
 
-from kursach011_modules.meteo_loader import SteppeClimateLoader
-from kursach011_modules.forecast_engine import StandardForecaster, LongTermValidator
-from kursach011_modules.project_settings import ANALYSIS_YEAR, VALIDATION_START_YEAR, VALIDATION_END_YEAR, results_dir
-from kursach011_modules.visualizer import StandardForecastVisualizer, ValidationVisualizer
-from prepare_cru import ensure_cru_csv
+from modules.meteo_loader import SteppeClimateLoader
+from modules.forecast_engine import StandardForecaster, LongTermValidator
+from modules.project_settings import ANALYSIS_YEAR, VALIDATION_START_YEAR, VALIDATION_END_YEAR, results_dir
+from modules.visualizer import StandardForecastVisualizer, ValidationVisualizer
+from modules.prepare_cru import ensure_cru_csv
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 RESULTS_DIR = results_dir(PROJECT_DIR)

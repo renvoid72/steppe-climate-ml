@@ -12,17 +12,17 @@ import numpy as np
 import pandas as pd
 from sklearn.exceptions import ConvergenceWarning
 
-from kursach011_forecast_report import ForecastReporter
-from kursach011_modules import mlp_check, tuning_lab
-from kursach011_modules.annual_forecast import ANNUAL_FORECAST_MODE
-from kursach011_modules.forecast_engine import LongTermValidator, StandardForecaster
-from kursach011_modules.mlp_check import MLP, RF, compare_releases, summarize_seeds
-from kursach011_modules.mlp_diagnostics import MlpDiagnostics
-from kursach011_modules.model_parameters import (
+from forecast_report import ForecastReporter
+from modules import mlp_check, tuning_lab
+from modules.annual_forecast import ANNUAL_FORECAST_MODE
+from modules.forecast_engine import LongTermValidator, StandardForecaster
+from modules.mlp_check import MLP, RF, compare_releases, summarize_seeds
+from modules.mlp_diagnostics import MlpDiagnostics
+from modules.model_parameters import (
     BEST_PARAMS, MODEL_PARAMS_FILENAME, MONTHLY_FORECAST_MODE, read_model_parameters, save_model_parameters,
 )
-from kursach011_modules.project_settings import cru_csv_path
-from kursach011_modules.tuning_lab import TUNING_YEARS, parameter_candidates, prepare_tuning_splits, select_parameters
+from modules.project_settings import cru_csv_path
+from modules.tuning_lab import TUNING_YEARS, parameter_candidates, prepare_tuning_splits, select_parameters
 
 
 def monthly_data(first_year, last_year):
@@ -230,7 +230,7 @@ class MlpDiagnosticsTest(TestCase):
     def test_short_check_uses_common_pairs_and_summarizes_only_active_seed_runs(self):
         self.source.loc[self.source['Date'].eq('1989-06-01'), 'Precip'] = np.nan
         diagnostics = MlpDiagnostics()
-        with patch('kursach011_modules.mlp_check.EPOCH_LIMITS', (1, 2)):
+        with patch('modules.mlp_check.EPOCH_LIMITS', (1, 2)):
             rows = compare_releases(
                 self.source, mode=ANNUAL_FORECAST_MODE, dataset=self.dataset, target='Precip',
                 releases=('1989-01-01',), active_params={
@@ -280,7 +280,7 @@ class ModelParametersTest(TestCase):
         self.save_neighbors(ANNUAL_FORECAST_MODE, 42)
         reporter = ForecastReporter(self.output, self.output)
         features = pd.DataFrame({'Feature': [0., 1.], self.target: [1., 2.]})
-        with patch('kursach011_forecast_report.build_regressor') as build:
+        with patch('forecast_report.build_regressor') as build:
             build.return_value.predict.return_value = np.array([1.])
             reporter._timed_fit_predict(features, features.iloc[:1], self.model, self.target, self.dataset)
             reporter._timed_fit_predict(

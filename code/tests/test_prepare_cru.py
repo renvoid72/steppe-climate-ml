@@ -13,8 +13,8 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from kursach011_modules.project_settings import cru_csv_path
-from prepare_cru import Region, ensure_cru_csv, prepare_cru
+from modules.project_settings import cru_csv_path
+from modules.prepare_cru import Region, ensure_cru_csv, prepare_cru
 
 
 class CruPreparationTest(TestCase):
@@ -61,7 +61,7 @@ class CruPreparationTest(TestCase):
             copyfile(base_dir / f'{variable}.gz', destination)
 
         region = Region(43.75, 44.75, 42.75, 43.75, '2000-01', '2000-02')
-        with patch('prepare_cru.download_archive', side_effect=fetch_fixture) as download:
+        with patch('modules.prepare_cru.download_archive', side_effect=fetch_fixture) as download:
             prepare_cru(base_dir, region=region)
             self.assertEqual(download.call_count, 2)
             csv_bytes = csv_path.read_bytes()
@@ -95,7 +95,7 @@ class CruPreparationTest(TestCase):
 
     def test_ensure_cru_csv_prepares_only_when_active_file_is_missing(self):
         base_dir = Path(self.enterContext(TemporaryDirectory()))
-        with patch('prepare_cru.prepare_cru') as prepare:
+        with patch('modules.prepare_cru.prepare_cru') as prepare:
             ensure_cru_csv(base_dir)
             prepare.assert_called_once_with(base_dir)
             path = cru_csv_path(base_dir)
@@ -107,7 +107,7 @@ class CruPreparationTest(TestCase):
 
 @skipUnless(os.environ.get('STEPPE_CHECK_LOCAL_CRU') == '1', 'Требует локальные архивы и STEPPE_CHECK_LOCAL_CRU=1')
 class CruLocalComparisonTest(TestCase):
-    project = Path(__file__).resolve().parents[1]
+    project = Path(__file__).resolve().parents[2]
     reference_dir = project / 'cru ceda' / '4.06'
     result_dir = cru_csv_path(project).parent
     reference_files = {'dtr': 'temp dtr full rus stepp.nc', 'pre': 'precip full rus stepp.nc'}

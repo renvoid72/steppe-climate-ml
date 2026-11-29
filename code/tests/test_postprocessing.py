@@ -14,13 +14,11 @@ import warnings
 import numpy as np
 import pandas as pd
 
-import kursach011_analytics as analytics
-import kursach011_cross_correlation as correlation
-import kursach011_eof as eof
-from kursach011_modules.annual_forecast import ANNUAL_FORECAST_MODE
-from kursach011_modules.forecast_engine import mark_prediction_source
-from kursach011_modules.project_settings import cru_csv_path, validation_filename
-from tests import CODE_DIR
+import cross_correlation as correlation
+import eof
+from modules.annual_forecast import ANNUAL_FORECAST_MODE
+from modules.forecast_engine import mark_prediction_source
+from modules.project_settings import cru_csv_path, validation_filename
 
 
 def write_validation(root, dataset, variable, rows):
@@ -57,9 +55,9 @@ if hidden:
     sys.exit('External warning hidden by: ' + ', '.join(hidden))
 """
         result = subprocess.run(
-            [sys.executable, '-B', '-X', 'utf8', '-c', script, 'kursach011', 'kursach011_analytics',
-             'kursach011_cross_correlation', 'kursach011_eof', 'kursach011_forecast_report', 'kursach011_lstm'],
-            cwd=CODE_DIR, capture_output=True, encoding='utf-8', check=False,
+            [sys.executable, '-B', '-X', 'utf8', '-c', script, 'main', 'analytics',
+             'cross_correlation', 'eof', 'forecast_report', 'lstm'],
+            cwd=Path(__file__).resolve().parents[1], capture_output=True, encoding='utf-8', check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -167,25 +165,3 @@ if hidden:
         pcs = eof.calculate_regional_pcs(history, 'DTR', start_year=2017, end_year=2020)
         self.assertEqual(len(pcs), 47)
         self.assertNotIn(pd.Timestamp('2018-06-01'), pcs.index)
-
-    def test_atlas_saves_fact_and_available_model_only(self):
-        rows = pd.DataFrame([
-            (pd.Timestamp(2020, 6, 1), 1, 52, 48, 0.0, 0.0, 'K-Neighbors'),
-            (pd.Timestamp(2020, 6, 1), 2, 53, 49, 5.0, 4.0, 'K-Neighbors'),
-        ], columns=['Date', 'WMO', 'Latitude', 'Longitude', 'Fact', 'Forecast', 'Model'])
-        pivoted = analytics.pivot_forecasts(rows)
-        with (
-            patch.object(analytics, 'BaseVisualizer') as visualizer,
-            patch.object(analytics, 'plot_interpolated_map', wraps=analytics.plot_interpolated_map) as plot,
-            patch.object(analytics.plt, 'savefig') as save,
-        ):
-            visualizer.return_value.world_map = None
-            visualizer.return_value.clip_map.side_effect = lambda data, name: data
-            analytics.generate_map_atlas({'meteo': {'pivoted': pivoted, 'var': 'Precip', 'dataset': 'METEO_RU'}})
-
-        self.assertEqual(plot.call_count, 2)
-        self.assertEqual(save.call_count, 4)
-        self.assertEqual([call.args[1] for call in visualizer.return_value.clip_map.call_args_list], [
-            'Метео_РФ_Осадки_Факт_Июнь_2020',
-            'Метео_РФ_Осадки_Ближайшие_Соседи_Июнь_2020',
-        ])

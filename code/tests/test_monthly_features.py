@@ -19,9 +19,9 @@ import numpy as np
 import pandas as pd
 from pandas.testing import assert_frame_equal
 
-from kursach011_modules.forecast_engine import BaseForecaster
-from kursach011_modules.monthly_features import create_time_features
-from kursach011_modules.project_settings import cru_csv_path
+from modules.forecast_engine import BaseForecaster
+from modules.monthly_features import create_time_features
+from modules.project_settings import cru_csv_path
 
 
 class MonthlyFeaturesTest(unittest.TestCase):
@@ -98,7 +98,7 @@ class MonthlyFeaturesTest(unittest.TestCase):
 class LSTMCalendarWindowsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from kursach011_lstm import LSTMFORECASTENGINE
+        from lstm import LSTMFORECASTENGINE
 
         cls.engine = LSTMFORECASTENGINE(lookback_window=12)
 
@@ -172,7 +172,7 @@ class LSTMCalendarWindowsTest(unittest.TestCase):
                 np.testing.assert_array_equal(np.isnan(values), [target == 'Precip', False, False, False, True])
 
     def test_monthly_lstm_saves_unknown_targets_without_changing_the_evaluation_batch(self):
-        import kursach011_lstm as lstm
+        import lstm as lstm
 
         source = pd.concat([
             self.source.loc[self.source['Date'] == '2023-01-01'].assign(Date=pd.Timestamp('2022-12-01')),
@@ -226,7 +226,7 @@ class LSTMCalendarWindowsTest(unittest.TestCase):
         self.assertEqual([split['release_month'] for split in model['training']], ['2024-01', '2024-02'])
 
     def test_annual_lstm_records_training_targets_and_months_with_facts(self):
-        import kursach011_lstm as lstm
+        import lstm as lstm
 
         output = Path(self.enterContext(TemporaryDirectory()))
         dates = pd.date_range('2020-01-01', '2024-12-01', freq='MS').difference([pd.Timestamp('2024-06-01')])
