@@ -9,7 +9,6 @@ from sklearn.neighbors import KNeighborsRegressor
 from sklearn.neural_network import MLPRegressor
 from sklearn.preprocessing import StandardScaler
 from pathlib import Path
-import warnings
 
 from .annual_forecast import (
     ANNUAL_FORECAST_MODE, annual_prediction_rows, annual_splits, annual_targets, prepare_annual_features,
@@ -31,8 +30,6 @@ from .monthly_features import (
     monthly_splits,
     select_model_rows,
 )
-
-warnings.filterwarnings('ignore')
 
 FORECAST_COLUMNS = ['Date', 'WMO', 'Latitude', 'Longitude', 'Forecast', 'Fact', 'Model', 'Target_Var']
 HISTORY_POLICIES = {

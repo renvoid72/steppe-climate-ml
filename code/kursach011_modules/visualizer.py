@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+import logging
+
 import pandas as pd
 import numpy as np
 import matplotlib
@@ -13,16 +15,16 @@ from scipy.spatial import QhullError
 import xarray as xr
 from itertools import product
 from pathlib import Path
-import warnings
 
 from .forecast_engine import read_prediction_csv, read_validation_csv
-from .forecast_metrics import paired_predictions, regional_forecast_summary
+from .forecast_metrics import paired_predictions, pearson_correlation, regional_forecast_summary
 from .project_settings import (
     ANALYSIS_YEAR, VALIDATION_START_YEAR, VALIDATION_END_YEAR, forecast_filename, validation_filename,
 )
 
 DATASETS = ('METEO_RU', 'CRU_CEDA')
 TARGETS = ('DTR', 'Precip')
+GRAPH_CSV_COLUMNS = {'Date', 'WMO', 'Forecast', 'Fact', 'Model'}
 MAP_GRID_STEP = 0.05
 INTERPOLATION_CAPTION = (
     'Заливка — кубическая интерполяция между исходными точками. '
@@ -32,12 +34,12 @@ INTERPOLATION_CAPTION = (
 try:
     import geopandas as gpd
     from shapely.geometry import mapping
-    import rioxarray
+    import rioxarray  # Регистрирует accessor .rio.
     HAS_GEO = True
 except ImportError:
     HAS_GEO = False
 
-warnings.filterwarnings('ignore')
+logger = logging.getLogger(__name__)
 
 # --- СЛОВАРЬ ПЕРЕВОДА ---
 RU_TITLES = {
@@ -133,10 +135,10 @@ class BaseVisualizer:
 
         try:
             if not shapefile.is_file():
-                raise FileNotFoundError(f'не найден слой стран {shapefile.name}')
+                raise FileNotFoundError(f'не найден слой стран {shapefile}')
             self.world_map = gpd.read_file(shapefile).to_crs('EPSG:4326')
             if not eco_file.is_file():
-                raise FileNotFoundError(f'не найден слой экорегионов {eco_file.name}')
+                raise FileNotFoundError(f'не найден слой экорегионов {eco_file}')
             russia = self.world_map[self.world_map['NAME'].isin(['Russia', 'Russian Federation'])]
             eco = gpd.read_file(eco_file)
             biome_col = 'BIOME_NUM' if 'BIOME_NUM' in eco.columns else 'BIOME'
@@ -150,14 +152,35 @@ class BaseVisualizer:
 
     def clip_map(self, da, filename):
         if self.mask is None:
-            print(f'  Карта {filename} пропущена. Не удалось подготовить степную маску: {self._mask_error}')
+            logger.warning('Карта %s пропущена. Не удалось подготовить степную маску: %s', filename, self._mask_error)
             return None
         try:
             da = da.rio.write_crs('EPSG:4326')
             return da.rio.clip(self.mask.apply(mapping), self.mask.crs, drop=False)
         except Exception as error:
-            print(f'  Карта {filename} пропущена. Ошибка обрезки по степной маске: {error}')
+            logger.warning('Карта %s пропущена. Ошибка обрезки по степной маске: %s', filename, error)
             return None
+
+    @staticmethod
+    def _read_map_csv(path, dataset, reader):
+        try:
+            rows = reader(path, dataset)
+            missing = GRAPH_CSV_COLUMNS.difference(rows.columns)
+            if missing:
+                raise ValueError(f'отсутствуют обязательные столбцы: {", ".join(sorted(missing))}')
+            return rows.assign(Date=pd.to_datetime(rows['Date']))
+        except FileNotFoundError:
+            logger.warning('CSV %s пропущен: файл не найден.', path)
+        except (OSError, TypeError, ValueError) as error:
+            logger.warning('CSV %s пропущен: %s', path, error)
+        return None
+
+    @staticmethod
+    def _has_map_coordinates(rows, path):
+        missing = {'Latitude', 'Longitude'}.difference(rows.columns)
+        if missing:
+            logger.warning('Карты по CSV %s пропущены: отсутствуют столбцы %s.', path, ', '.join(sorted(missing)))
+        return not missing
 
     def _calculate_metrics(self, df, target_var):
         station_columns = ['WMO', 'Latitude', 'Longitude']
@@ -167,9 +190,7 @@ class BaseVisualizer:
             pairs = paired_predictions(group)
             count = len(pairs)
             fact, forecast = pairs['Fact'], pairs['Forecast']
-            correlation = np.nan
-            if count >= 2 and fact.nunique() > 1 and forecast.nunique() > 1:
-                correlation = fact.corr(forecast)
+            correlation = pearson_correlation(fact, forecast)
 
             threshold = 3.0 if target_var == 'DTR' else np.maximum(5.0, 0.2 * fact)
             accuracy = (forecast.sub(fact).abs() <= threshold).mean() * 100
@@ -326,8 +347,8 @@ class BaseVisualizer:
                 pil_kwargs={'compression': 'tiff_lzw'}
             )
             
-        except Exception as e:
-            print(f"    Ошибка рисования {filename_base}: {e}")
+        except Exception:
+            logger.exception('Не удалось сохранить карту %s', filename_base)
         finally:
             if fig is not None:
                 plt.close(fig)
@@ -372,15 +393,16 @@ class StandardForecastVisualizer(BaseVisualizer):
 
     def _plot_winter(self, year_rows, dataset, var, year):
         previous_year = year - 1
-        december_file = self.csv_dir / forecast_filename(dataset, var, previous_year, month=12)
+        monthly_file = self.csv_dir / forecast_filename(dataset, var, previous_year, month=12)
+        annual_file = self.csv_dir / forecast_filename(dataset, var, previous_year)
+        december_file = monthly_file if monthly_file.is_file() else annual_file
         if not december_file.is_file():
-            december_file = self.csv_dir / forecast_filename(dataset, var, previous_year)
-        if not december_file.is_file():
-            print(f"  {dataset} / {var}: нет прогноза за декабрь {previous_year}, зима пропущена.")
+            logger.warning('Нет CSV за декабрь %s (%s или %s), зима пропущена.', previous_year, monthly_file, annual_file)
             return
 
-        previous_rows = read_prediction_csv(december_file, dataset)
-        previous_rows['Date'] = pd.to_datetime(previous_rows['Date'])
+        previous_rows = self._read_map_csv(december_file, dataset, read_prediction_csv)
+        if previous_rows is None:
+            return
         winter_months = pd.period_range(f'{previous_year}-12', periods=3, freq='M')
         december_rows = previous_rows.loc[previous_rows['Date'].dt.to_period('M').eq(winter_months[0])]
         jan_feb_rows = year_rows.loc[year_rows['Date'].dt.to_period('M').isin(winter_months[1:])]
@@ -390,7 +412,7 @@ class StandardForecastVisualizer(BaseVisualizer):
         complete_models = months_by_model.index[months_by_model.eq(len(winter_months))]
         year_models = pd.Index(year_rows['Model'].dropna().unique())
         for model in year_models.difference(complete_models, sort=False):
-            print(f"  {dataset} / {var} / {model}: неполный набор зимних месяцев, зима пропущена.")
+            logger.warning('%s / %s / %s: неполный набор зимних месяцев, зима пропущена.', dataset, var, model)
         winter = winter.loc[winter['Model'].isin(complete_models)]
         if winter.empty:
             return
@@ -398,33 +420,35 @@ class StandardForecastVisualizer(BaseVisualizer):
         period = f'{previous_year}-{year}'
         title = f'Зима {previous_year}/{year % 100:02d} (декабрь {previous_year} — февраль {year})'
         self._plot_full_graph(winter, dataset, var, title, f'Graph_{dataset}_{var}_{period}_Winter')
-        self._plot_season_maps(winter, dataset, var, 'Winter', period, f'\n{title}')
+        if self._has_map_coordinates(previous_rows, december_file):
+            self._plot_season_maps(winter, dataset, var, 'Winter', period, f'\n{title}')
 
     def run(self, year=ANALYSIS_YEAR):
         print("\n--- [Viz] Стандартный Прогноз (Сезонные карты) ---")
         seasons = {'Spring': [3, 4, 5], 'Summer': [6, 7, 8], 'Autumn': [9, 10, 11]}
 
         for dataset, var in product(DATASETS, TARGETS):
-            f = self.csv_dir / forecast_filename(dataset, var, year)
-            if not f.is_file():
+            path = self.csv_dir / forecast_filename(dataset, var, year)
+            df = self._read_map_csv(path, dataset, read_prediction_csv)
+            if df is None:
                 continue
-            print(f"  Обработка: {f.name}...")
             try:
-                df = read_prediction_csv(f, dataset)
-                if 'Fact' not in df.columns: continue
-                df['Date'] = pd.to_datetime(df['Date'])
                 df = df.loc[df['Date'].dt.year.eq(year)]
                 if df.empty:
+                    logger.warning('CSV %s пропущен: нет строк за %s год.', path, year)
                     continue
-
+                print(f"  Обработка: {path.name}...")
                 self._plot_full_graph(df, dataset, var, year, f"Graph_{dataset}_{var}_{year}")
+                if not self._has_map_coordinates(df, path):
+                    continue
 
                 for season, months in seasons.items():
                     season_rows = df.loc[df['Date'].dt.month.isin(months)]
                     title = f"({RU_TITLES[season]} {year})"
                     self._plot_season_maps(season_rows, dataset, var, season, year, title)
                 self._plot_winter(df, dataset, var, year)
-            except Exception as e: print(f"  Ошибка: {e}")
+            except Exception:
+                logger.exception('Ошибка построения графиков и карт по CSV %s', path)
 
 class ValidationVisualizer(BaseVisualizer):
     def __init__(self, base_dir, results_dir):
@@ -437,18 +461,19 @@ class ValidationVisualizer(BaseVisualizer):
             if final_year is None:
                 continue
             years_range = f'{start_year}-{final_year}'
-            f = self.csv_dir / validation_filename(dataset, var, start_year, final_year)
-            if not f.is_file():
+            path = self.csv_dir / validation_filename(dataset, var, start_year, final_year)
+            df = self._read_map_csv(path, dataset, read_validation_csv)
+            if df is None:
                 continue
-            print(f"  Обработка: {f.name}...")
             try:
-                df = read_validation_csv(f, dataset)
-                df['Date'] = pd.to_datetime(df['Date'])
                 df = df.loc[df['Date'].dt.year.between(start_year, final_year)]
                 if df.empty:
+                    logger.warning('CSV %s пропущен: нет строк за период %s.', path, years_range)
                     continue
-                
+                print(f"  Обработка: {path.name}...")
                 self._plot_full_graph(df, dataset, var, f"Прямой прогноз на 12 мес., {years_range}", f"ValidGraph_{dataset}_{var}")
+                if not self._has_map_coordinates(df, path):
+                    continue
 
                 for model in df['Model'].unique():
                     df_mod = df[df['Model'] == model]
@@ -456,4 +481,5 @@ class ValidationVisualizer(BaseVisualizer):
                     for met in ['Correlation', 'Accuracy']:
                         fname = f"ValidMap_{dataset}_{var}_{model}_{met}"
                         self._save_map_netcdf_and_png(metrics, met, fname, dataset, var, model, f"(Среднее за {years_range})")
-            except Exception as e: print(f"  Ошибка: {e}")
+            except Exception:
+                logger.exception('Ошибка построения графиков и карт по CSV %s', path)

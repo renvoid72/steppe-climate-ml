@@ -672,6 +672,44 @@ class ForecastGraphTest(unittest.TestCase):
 
 
 class ForecastMapTest(unittest.TestCase):
+    def test_map_inputs_report_csv_failures_and_continue(self):
+        from kursach011_modules.visualizer import StandardForecastVisualizer, ValidationVisualizer
+
+        cases = (
+            (StandardForecastVisualizer, forecast_filename, 2024, (2024,)),
+            (ValidationVisualizer, validation_filename, 2020, (1990, 2020)),
+        )
+        for visualizer_class, filename, year, run_args in cases:
+            with self.subTest(mode=visualizer_class.__name__), TemporaryDirectory() as output:
+                visualizer = visualizer_class(output, output)
+                visualizer.csv_dir.mkdir()
+                missing = visualizer.csv_dir / filename('METEO_RU', 'DTR', *run_args)
+                missing_column = visualizer.csv_dir / filename('METEO_RU', 'Precip', *run_args)
+                malformed = visualizer.csv_dir / filename('CRU_CEDA', 'DTR', *run_args)
+                valid = visualizer.csv_dir / filename('CRU_CEDA', 'Precip', *run_args)
+                rows = pd.DataFrame([{
+                    'Date': f'{year}-06-01', 'WMO': 1, 'Latitude': 52, 'Longitude': 49,
+                    'Fact': 1, 'Forecast': 2, 'Model': 'K-Neighbors',
+                    'Forecast_Mode': ANNUAL_FORECAST_MODE, 'Source_Version': CRU_SOURCE_VERSION,
+                }])
+                rows.drop(columns='Fact').to_csv(missing_column, index=False)
+                malformed.write_text('Date,Fact\n"1,2\n', encoding='utf-8')
+                rows.to_csv(valid, index=False)
+
+                with (
+                    self.assertLogs('kursach011_modules.visualizer', level='WARNING') as messages,
+                    patch.object(visualizer, '_plot_full_graph') as plot,
+                    patch.object(visualizer, '_save_map_netcdf_and_png') as save,
+                ):
+                    visualizer.run(*run_args)
+
+                for path, reason in ((missing, 'не найден'), (missing_column, 'Fact'), (malformed, 'tokenizing')):
+                    self.assertTrue(any(
+                        str(path) in message and reason in message for message in messages.output
+                    ), messages.output)
+                self.assertEqual(plot.call_count, 1)
+                self.assertEqual(save.call_count, 2)
+
     def test_seasonal_pearson_skips_failed_masks_and_keeps_sparse_station_markers(self):
         import geopandas as gpd
         from matplotlib.collections import PathCollection, QuadMesh
@@ -698,18 +736,21 @@ class ForecastMapTest(unittest.TestCase):
                     metrics, 'Correlation', name, 'METEO_RU', 'DTR', 'K-Neighbors', seasonal=True,
                 )
 
-            messages = StringIO()
-            with patch.object(Figure, 'savefig', capture_map), redirect_stdout(messages):
+            with (
+                patch.object(Figure, 'savefig', capture_map),
+                self.assertLogs('kursach011_modules.visualizer', level='WARNING') as messages,
+            ):
                 save('missing_mask')
                 visualizer.mask = gpd.GeoSeries([box(39, 49, 42, 52)], crs='EPSG:4326')
                 with patch.object(RasterArray, 'clip', side_effect=ValueError('invalid geometry')):
                     save('failed_clip')
                 save('sparse_stations')
 
-            self.assertIn('missing_mask', messages.getvalue())
-            self.assertIn('не найден слой стран', messages.getvalue())
-            self.assertIn('failed_clip', messages.getvalue())
-            self.assertIn('invalid geometry', messages.getvalue())
+            logs = '\n'.join(messages.output)
+            self.assertIn('missing_mask', logs)
+            self.assertIn('не найден слой стран', logs)
+            self.assertIn('failed_clip', logs)
+            self.assertIn('invalid geometry', logs)
             self.assertEqual(set(rendered), {'sparse_stations.png', 'sparse_stations.tif'})
             self.assertEqual(list(visualizer.out_maps_nc.glob('*.nc')), [visualizer.out_maps_nc / 'sparse_stations.nc'])
             for xlabel, collection_types in rendered.values():
@@ -744,11 +785,10 @@ class ForecastMapTest(unittest.TestCase):
                         visualizer.csv_dir / f'CRU_CEDA_Precip_{december_file}.csv', index=False,
                     )
 
-                messages = StringIO()
                 with (
                     patch.object(visualizer, '_plot_full_graph') as graph,
                     patch.object(visualizer, '_save_map_netcdf_and_png') as save_map,
-                    redirect_stdout(messages),
+                    self.assertLogs('kursach011_modules.visualizer', level='WARNING') as messages,
                 ):
                     visualizer.run(2024)
 
@@ -760,7 +800,7 @@ class ForecastMapTest(unittest.TestCase):
                 if december_file is None or not has_february:
                     self.assertFalse(winter_maps)
                     self.assertEqual(graph.call_count, 1)
-                    self.assertIn('зима пропущена', messages.getvalue())
+                    self.assertIn('зима пропущена', '\n'.join(messages.output))
                     continue
 
                 winter_prefix = 'CRU_CEDA_Precip_K-Neighbors_2023-2024_Winter'

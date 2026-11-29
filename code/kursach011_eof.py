@@ -12,11 +12,9 @@
 """
 
 import sys
-import os
 from pathlib import Path
 import numpy as np
 import pandas as pd
-import warnings
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
@@ -29,8 +27,6 @@ from kursach011_modules.project_settings import (
     ANALYSIS_YEAR, CRU_VERSION, VALIDATION_END_YEAR, VALIDATION_PERIOD, VALIDATION_START_YEAR,
     cru_csv_path, results_dir, validation_filename,
 )
-
-warnings.filterwarnings('ignore')
 
 # --- КОНСТАНТЫ ПУТЕЙ ---
 PROJECT_DIR = Path(__file__).resolve().parent.parent
