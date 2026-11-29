@@ -9,7 +9,7 @@ import pandas as pd
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    __package__ = 'kursach011_modules'
+    __package__ = 'modules'
 
 from .annual_forecast import ANNUAL_FORECAST_MODE
 from .forecast_engine import (

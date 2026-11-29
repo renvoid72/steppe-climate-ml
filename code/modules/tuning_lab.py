@@ -12,7 +12,7 @@ from sklearn.model_selection import ParameterSampler
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    __package__ = 'kursach011_modules'
+    __package__ = 'modules'
 
 from .annual_forecast import ANNUAL_FORECAST_MODE, annual_splits, annual_targets, prepare_annual_features
 from .forecast_engine import (

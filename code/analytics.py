@@ -17,13 +17,13 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
-from kursach011_modules.forecast_engine import prepare_monthly_forecast_data, read_validation_csv
-from kursach011_modules.forecast_metrics import (
+from modules.forecast_engine import prepare_monthly_forecast_data, read_validation_csv
+from modules.forecast_metrics import (
     calculate_climatology_comparison, format_forecast_metrics, regional_forecast_summary, station_month_climatology,
 )
-from kursach011_modules.annual_forecast import FORECAST_MONTHS
-from kursach011_modules.meteo_data import load_monthly_meteo
-from kursach011_modules.project_settings import (
+from modules.annual_forecast import FORECAST_MONTHS
+from modules.meteo_data import load_monthly_meteo
+from modules.project_settings import (
     ANALYSIS_YEAR, CRU_VERSION, VALIDATION_START_YEAR, VALIDATION_END_YEAR, VALIDATION_PERIOD,
     cru_csv_path, results_dir, validation_filename,
 )
@@ -38,7 +38,7 @@ FORECAST_VALUE_COLUMNS = ['Fact', *FORECAST_MODELS]
 # Добавляем путь к коду в sys.path, чтобы импортировать BaseVisualizer
 sys.path.append(str(PROJECT_DIR / "code"))
 try:
-    from kursach011_modules.visualizer import BaseVisualizer, MAP_GRID_STEP, interpolate_map, plot_interpolated_map
+    from modules.visualizer import BaseVisualizer, MAP_GRID_STEP, interpolate_map, plot_interpolated_map
     HAS_VISUALIZER = True
 except ImportError as e:
     HAS_VISUALIZER = False
@@ -493,7 +493,7 @@ def main():
     for key, config in csv_configs.items():
         if not config['path'].exists():
             print(f"ОШИБКА: Файл валидации не найден: {config['path']}")
-            print("Сначала запустите основной расчет kursach011.py!")
+            print("Сначала запустите основной расчет main.py!")
             return
         
         print(f"   Загрузка {config['path'].name}...")

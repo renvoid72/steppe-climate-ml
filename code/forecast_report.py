@@ -12,7 +12,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 import pandas as pd
-from kursach011_modules.project_settings import (
+from modules.project_settings import (
     ANALYSIS_YEAR, VALIDATION_START_YEAR, VALIDATION_END_YEAR,
     forecast_filename, mlp_diagnostics_dir, results_dir, validation_filename,
 )
@@ -25,17 +25,17 @@ REPORT_FILE = RESULTS_DIR / "forecast_report.txt"
 # Добавляем путь к модулям проекта
 sys.path.append(str(PROJECT_DIR / "code"))
 
-from kursach011_modules.forecast_engine import (
+from modules.forecast_engine import (
     BaseForecaster, FORECAST_COLUMNS, build_regressor, prepare_regression_inputs, restore_regression_predictions,
 )
-from kursach011_modules.model_parameters import MONTHLY_FORECAST_MODE
-from kursach011_modules.annual_forecast import (
+from modules.model_parameters import MONTHLY_FORECAST_MODE
+from modules.annual_forecast import (
     ANNUAL_FORECAST_MODE, annual_prediction_rows, annual_targets, prepare_annual_features, print_monthly_errors,
 )
-from kursach011_modules.forecast_metrics import (
+from modules.forecast_metrics import (
     calculate_climatology_comparison, format_forecast_metrics, paired_predictions, station_month_climatology,
 )
-from kursach011_modules.monthly_features import monthly_splits, prepare_forecast_period, select_model_rows
+from modules.monthly_features import monthly_splits, prepare_forecast_period, select_model_rows
 
 
 class DualLogger:

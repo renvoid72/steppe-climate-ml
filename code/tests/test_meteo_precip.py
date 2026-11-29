@@ -7,8 +7,8 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from kursach011_eof import load_meteo_ru_monthly
-from kursach011_modules.meteo_loader import SteppeClimateLoader
+from eof import load_meteo_ru_monthly
+from modules.meteo_loader import SteppeClimateLoader
 
 
 class MeteoPrecipitationTest(unittest.TestCase):
@@ -18,15 +18,15 @@ class MeteoPrecipitationTest(unittest.TestCase):
         self.enterContext(redirect_stdout(StringIO()))
 
     def test_main_stops_after_mandatory_meteo_step_fails(self):
-        import kursach011
+        import main
 
         with (
-            patch.object(kursach011, 'PROJECT_DIR', self.base_dir),
-            patch.object(kursach011, 'ensure_cru_csv') as prepare_cru,
-            self.assertLogs('kursach011_modules.meteo_loader', level='ERROR') as messages,
+            patch.object(main, 'PROJECT_DIR', self.base_dir),
+            patch.object(main, 'ensure_cru_csv') as prepare_cru,
+            self.assertLogs('modules.meteo_loader', level='ERROR') as messages,
             self.assertRaises(FileNotFoundError),
         ):
-            kursach011.main([])
+            main.main([])
 
         prepare_cru.assert_not_called()
         self.assertIn('подготовка степной маски', messages.output[0])
@@ -37,7 +37,7 @@ class MeteoPrecipitationTest(unittest.TestCase):
             patch.multiple(self.loader, step_1_create_mask=lambda: None,
                            step_2_find_stations=lambda: None, step_3_download_data=lambda: None),
             patch.object(self.loader, 'step_5_visualize') as draw,
-            self.assertLogs('kursach011_modules.meteo_loader', level='ERROR') as messages,
+            self.assertLogs('modules.meteo_loader', level='ERROR') as messages,
             self.assertRaisesRegex(ValueError, 'Нет данных'),
         ):
             self.loader.run()
@@ -51,7 +51,7 @@ class MeteoPrecipitationTest(unittest.TestCase):
                            step_2_find_stations=lambda: None, step_3_download_data=lambda: None),
             patch.object(self.loader, 'step_4_save') as save,
             patch.object(self.loader, 'step_5_visualize', side_effect=OSError('ошибка записи TIFF')),
-            self.assertLogs('kursach011_modules.meteo_loader', level='ERROR') as messages,
+            self.assertLogs('modules.meteo_loader', level='ERROR') as messages,
         ):
             self.loader.run()
 
@@ -67,7 +67,7 @@ class MeteoPrecipitationTest(unittest.TestCase):
             {'name': ['Station'], 'latitude': [52.0], 'longitude': [49.0]},
             index=['27995'],
         )
-        with patch('kursach011_modules.meteo_loader.Daily') as daily_source:
+        with patch('modules.meteo_loader.Daily') as daily_source:
             daily_source.return_value.fetch.return_value = daily
             self.loader.step_3_download_data()
             daily_source.assert_called_once_with(
@@ -160,7 +160,7 @@ class MeteoPrecipitationTest(unittest.TestCase):
         daily.loc['2004-02-29', 'prcp'] = 3.0
         self.export_daily(daily)
 
-        with patch('kursach011_eof.PROJECT_DIR', self.base_dir):
+        with patch('eof.PROJECT_DIR', self.base_dir):
             monthly = load_meteo_ru_monthly().set_index(['Year', 'Month'])
 
         self.assertEqual(monthly.loc[(2000, 1), 'Precip'], 0.0)
@@ -185,7 +185,7 @@ class MeteoPrecipitationTest(unittest.TestCase):
         daily = daily.drop(pd.date_range('2000-04-10', '2000-04-13'))
         self.export_daily(daily)
 
-        with patch('kursach011_eof.PROJECT_DIR', self.base_dir):
+        with patch('eof.PROJECT_DIR', self.base_dir):
             monthly = load_meteo_ru_monthly().set_index(['Year', 'Month']).loc[2000]
 
         self.assertEqual(monthly.loc[1, 'DTR'], 4.0)

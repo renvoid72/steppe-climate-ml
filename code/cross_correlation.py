@@ -15,10 +15,10 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
-from kursach011_modules.forecast_engine import forecast_input_files, read_validation_csv
-from kursach011_modules.forecast_metrics import pearson_correlation
-from kursach011_modules.meteo_data import load_monthly_meteo
-from kursach011_modules.project_settings import (
+from modules.forecast_engine import forecast_input_files, read_validation_csv
+from modules.forecast_metrics import pearson_correlation
+from modules.meteo_data import load_monthly_meteo
+from modules.project_settings import (
     VALIDATION_END_YEAR, VALIDATION_PERIOD, VALIDATION_START_YEAR, results_dir, validation_filename,
 )
 
@@ -30,7 +30,7 @@ CORR_DIR = RESULTS_DIR / "cross_correlation_analysis"
 # Добавляем путь к коду в sys.path, чтобы импортировать BaseVisualizer
 sys.path.append(str(PROJECT_DIR / "code"))
 try:
-    from kursach011_modules.visualizer import BaseVisualizer, MAP_GRID_STEP, interpolate_map, plot_interpolated_map
+    from modules.visualizer import BaseVisualizer, MAP_GRID_STEP, interpolate_map, plot_interpolated_map
     HAS_VISUALIZER = True
 except ImportError as e:
     HAS_VISUALIZER = False
@@ -138,7 +138,7 @@ class CrossCorrelationAnalyzer(BaseVisualizer):
             cru = pd.read_csv(cru_path)
             cru = validation_months(cru.assign(Date=pd.to_datetime(cru[['Year', 'Month']].assign(day=1))))
         else:
-            print(f"   Фактические ряды CRU недоступны: {cru_path}. Запустите code/prepare_cru.py.")
+            print(f"   Фактические ряды CRU недоступны: {cru_path}. Запустите code/modules/prepare_cru.py.")
             cru = meteo.iloc[:0]
 
         keys = ['Date', 'WMO']

@@ -1,4 +1,4 @@
-"""Регрессионные проверки региональных Excel-отчётов."""
+"""Регрессионные проверки Excel-отчётов и карт атласа."""
 
 import unittest
 from pathlib import Path
@@ -9,10 +9,10 @@ import numpy as np
 import pandas as pd
 from openpyxl import load_workbook
 
-import kursach011_analytics as analytics
+import analytics
 
 
-class RegionalExcelTest(unittest.TestCase):
+class AnalyticsTest(unittest.TestCase):
     def setUp(self):
         self.output = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.object(analytics, 'ANALYTICS_DIR', self.output))
@@ -81,3 +81,25 @@ class RegionalExcelTest(unittest.TestCase):
                 (2020, 4, None, None, None, None, 0),
                 (2020, 5, None, None, None, None, 0),
             ])
+
+    def test_atlas_saves_fact_and_available_model_only(self):
+        rows = pd.DataFrame([
+            (pd.Timestamp(2020, 6, 1), 1, 52, 48, 0.0, 0.0, 'K-Neighbors'),
+            (pd.Timestamp(2020, 6, 1), 2, 53, 49, 5.0, 4.0, 'K-Neighbors'),
+        ], columns=['Date', 'WMO', 'Latitude', 'Longitude', 'Fact', 'Forecast', 'Model'])
+        pivoted = analytics.pivot_forecasts(rows)
+        with (
+            patch.object(analytics, 'BaseVisualizer') as visualizer,
+            patch.object(analytics, 'plot_interpolated_map', wraps=analytics.plot_interpolated_map) as plot,
+            patch.object(analytics.plt, 'savefig') as save,
+        ):
+            visualizer.return_value.world_map = None
+            visualizer.return_value.clip_map.side_effect = lambda data, name: data
+            analytics.generate_map_atlas({'meteo': {'pivoted': pivoted, 'var': 'Precip', 'dataset': 'METEO_RU'}})
+
+        self.assertEqual(plot.call_count, 2)
+        self.assertEqual(save.call_count, 4)
+        self.assertEqual([call.args[1] for call in visualizer.return_value.clip_map.call_args_list], [
+            'Метео_РФ_Осадки_Факт_Июнь_2020',
+            'Метео_РФ_Осадки_Ближайшие_Соседи_Июнь_2020',
+        ])

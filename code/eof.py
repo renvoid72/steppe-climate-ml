@@ -21,9 +21,9 @@ import matplotlib.pyplot as plt
 from sklearn.decomposition import PCA
 from sklearn.preprocessing import StandardScaler
 
-from kursach011_modules.forecast_engine import read_validation_csv
-from kursach011_modules.meteo_data import load_monthly_meteo
-from kursach011_modules.project_settings import (
+from modules.forecast_engine import read_validation_csv
+from modules.meteo_data import load_monthly_meteo
+from modules.project_settings import (
     ANALYSIS_YEAR, CRU_VERSION, VALIDATION_END_YEAR, VALIDATION_PERIOD, VALIDATION_START_YEAR,
     cru_csv_path, results_dir, validation_filename,
 )
@@ -36,7 +36,7 @@ EOF_DIR = RESULTS_DIR / "eof_results"
 # Добавляем путь к коду, чтобы импортировать BaseVisualizer
 sys.path.append(str(PROJECT_DIR / "code"))
 try:
-    from kursach011_modules.visualizer import BaseVisualizer, MAP_GRID_STEP, interpolate_map, plot_interpolated_map
+    from modules.visualizer import BaseVisualizer, MAP_GRID_STEP, interpolate_map, plot_interpolated_map
     HAS_VISUALIZER = True
 except ImportError as e:
     HAS_VISUALIZER = False
@@ -93,7 +93,7 @@ def load_cru_ceda_monthly():
     """Загружает готовые сеточные данные CRU CEDA."""
     cru_file = cru_csv_path(PROJECT_DIR)
     if not cru_file.exists():
-        raise FileNotFoundError(f"Файл CRU TS {CRU_VERSION} не найден: {cru_file}. Запустите code/prepare_cru.py.")
+        raise FileNotFoundError(f"Файл CRU TS {CRU_VERSION} не найден: {cru_file}. Запустите code/modules/prepare_cru.py.")
     df = pd.read_csv(cru_file)
     df['Date'] = pd.to_datetime(df[['Year', 'Month']].assign(day=1))
     return df

@@ -6,6 +6,7 @@ import gzip
 import json
 from pathlib import Path
 from shutil import copyfileobj
+import sys
 from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 
@@ -13,8 +14,12 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from kursach011_modules.cru_loader import CruDataLoader
-from kursach011_modules.project_settings import CRU_VERSION, cru_csv_path, cru_data_dir
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    __package__ = 'modules'
+
+from .cru_loader import CruDataLoader
+from .project_settings import CRU_VERSION, cru_csv_path, cru_data_dir
 
 
 ARCHIVE_ROOT = f'https://crudata.uea.ac.uk/cru/data/hrg/cru_ts_{CRU_VERSION}/cruts.2604091129.v{CRU_VERSION}'
@@ -141,7 +146,7 @@ def prepare_cru(base_dir, region=REGION):
         'method': 'HTTPS .dat.nc.gz; local subset',
         'region_cell_centers_and_period': asdict(region),
         'grid_step_degrees': 0.5,
-        'command': 'python code/prepare_cru.py',
+        'command': 'python code/modules/prepare_cru.py',
     })
 
 
@@ -154,7 +159,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.parse_args()
     try:
-        prepare_cru(Path(__file__).resolve().parents[1])
+        prepare_cru(Path(__file__).resolve().parents[2])
     except (OSError, ValueError) as error:
         parser.exit(1, f'Ошибка подготовки CRU: {error}\n')
     return 0
