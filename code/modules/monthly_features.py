@@ -11,6 +11,11 @@ import numpy as np
 import pandas as pd
 
 
+def with_monthly_dates(monthly):
+    """Создаёт дату начала месяца по колонкам Year и Month."""
+    return monthly.assign(Date=pd.to_datetime(monthly[['Year', 'Month']].assign(day=1)))
+
+
 def model_feature_columns(df):
     """Выбирает колонки, которые получает модель вместо исходных значений месяца."""
     excluded = {

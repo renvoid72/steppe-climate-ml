@@ -21,8 +21,10 @@ import matplotlib.pyplot as plt
 from sklearn.decomposition import PCA
 from sklearn.preprocessing import StandardScaler
 
+from modules.cru_loader import load_monthly_cru
 from modules.forecast_engine import read_validation_csv
-from modules.meteo_data import load_monthly_meteo
+from modules.meteo_loader import load_monthly_meteo, meteo_input_files
+from modules.monthly_features import with_monthly_dates
 from modules.project_settings import (
     ANALYSIS_YEAR, CRU_VERSION, VALIDATION_END_YEAR, VALIDATION_PERIOD, VALIDATION_START_YEAR,
     cru_csv_path, results_dir, validation_filename,
@@ -78,15 +80,11 @@ def cleanup_empty_folders():
 
 def load_meteo_ru_monthly():
     """Загружает и агрегирует данные метеостанций РФ из all_steppe_data.txt."""
-    meteo_file = PROJECT_DIR / "meteo_ru" / "all_steppe_data.txt"
-    coords_file = PROJECT_DIR / "meteo_ru" / "stations_coords.txt"
+    meteo_file, coords_file = meteo_input_files(PROJECT_DIR)
     if not meteo_file.exists() or not coords_file.exists():
         raise FileNotFoundError("Файлы данных METEO_RU не найдены в папке 'meteo_ru'.")
-    
-    df_monthly = load_monthly_meteo(meteo_file, coords_file)
-    
-    df_monthly['Date'] = pd.to_datetime(df_monthly[['Year', 'Month']].assign(day=1))
-    return df_monthly
+
+    return with_monthly_dates(load_monthly_meteo(meteo_file, coords_file))
 
 
 def load_cru_ceda_monthly():
@@ -94,9 +92,7 @@ def load_cru_ceda_monthly():
     cru_file = cru_csv_path(PROJECT_DIR)
     if not cru_file.exists():
         raise FileNotFoundError(f"Файл CRU TS {CRU_VERSION} не найден: {cru_file}. Запустите code/modules/prepare_cru.py.")
-    df = pd.read_csv(cru_file)
-    df['Date'] = pd.to_datetime(df[['Year', 'Month']].assign(day=1))
-    return df
+    return with_monthly_dates(load_monthly_cru(cru_file))
 
 
 EOF_REGIONS = (

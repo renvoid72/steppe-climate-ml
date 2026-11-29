@@ -14,6 +14,7 @@ import pandas as pd
 import xarray as xr
 
 from modules.project_settings import cru_csv_path
+from modules.cru_loader import load_monthly_cru
 from modules.prepare_cru import Region, ensure_cru_csv, prepare_cru
 
 
@@ -82,7 +83,7 @@ class CruPreparationTest(TestCase):
             with self.subTest(variable=variable), xr.open_dataset(output_dir / f'{variable}.nc') as subset:
                 xr.testing.assert_equal(subset, expected)
 
-        monthly = pd.read_csv(csv_path)
+        monthly = load_monthly_cru(csv_path)
         self.assertEqual(
             list(monthly[['WMO', 'Year', 'Month', 'DTR', 'Precip']].itertuples(index=False, name=None)),
             [(37054, 2000, 1, 5, 55), (37054, 2000, 2, 21, 71),
