@@ -8,22 +8,19 @@
 """
 
 import sys
-import os
 from pathlib import Path
 import numpy as np
 import pandas as pd
-import warnings
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 from kursach011_modules.forecast_engine import forecast_input_files, read_validation_csv
+from kursach011_modules.forecast_metrics import pearson_correlation
 from kursach011_modules.meteo_data import load_monthly_meteo
 from kursach011_modules.project_settings import (
     VALIDATION_END_YEAR, VALIDATION_PERIOD, VALIDATION_START_YEAR, results_dir, validation_filename,
 )
-
-warnings.filterwarnings('ignore')
 
 # --- КОНСТАНТЫ ПУТЕЙ ---
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -98,11 +95,11 @@ def summarize_correlations(rows, reference):
     for _, group in rows.groupby('WMO'):
         if len(group) < 12:
             continue
-        r = group['Fact_meteo'].corr(group[reference])
+        r = pearson_correlation(group['Fact_meteo'], group[reference])
         if np.isfinite(r):
             station_rows.append((group['Latitude_meteo'].iloc[0], group['Longitude_meteo'].iloc[0], r))
     stations = pd.DataFrame(station_rows, columns=['Latitude', 'Longitude', 'R'], dtype=float)
-    overall_r = rows['Fact_meteo'].corr(rows[reference]) if len(rows) >= 2 else np.nan
+    overall_r = pearson_correlation(rows['Fact_meteo'], rows[reference])
     return stations, {
         'n_pairs': len(rows),
         'mean_station_r': stations['R'].mean(),

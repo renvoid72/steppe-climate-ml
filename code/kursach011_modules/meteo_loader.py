@@ -8,6 +8,8 @@
   Это гарантирует, что ID станции (WMO) пропишется в КАЖДОЙ строке
   и не потеряется при сохранении.
 """
+import logging
+
 import matplotlib
 matplotlib.use('Agg')
 
@@ -19,12 +21,10 @@ from shapely.geometry import Point
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import warnings
-import os
 import matplotlib.pyplot as plt
 import time 
 
-warnings.filterwarnings('ignore')
+logger = logging.getLogger(__name__)
 
 SOURCE_FLAGS = ['tmin_flag', 'tavg_flag', 'tmax_flag', 'prcp_flag']
 
@@ -94,8 +94,9 @@ class SteppeClimateLoader:
     def step_1_create_mask(self):
         print("\n[ШАГ 1] Гео-анализ: Создание маски степей...")
         
-        if not self.path_eco.exists() or not self.path_countries.exists():
-            raise FileNotFoundError("Не найдены файлы карт!")
+        for path in (self.path_eco, self.path_countries):
+            if not path.is_file():
+                raise FileNotFoundError(f'Не найден ГИС-слой: {path}')
 
         print("  - Загрузка карт...")
         eco_gdf = gpd.read_file(self.path_eco)
@@ -153,11 +154,12 @@ class SteppeClimateLoader:
                     df = data.fetch()
                     download_success = True
                     break 
-                except Exception as e:
+                except Exception as error:
                     if attempt < MAX_RETRIES - 1:
                         time.sleep(1)
                     else:
-                        print(f" -> Ошибка сети: {e}")
+                        logger.warning('METEO_RU, станция %s: сбой скачивания после %s попыток: %s',
+                                       wmo_id, MAX_RETRIES, error)
             
             if not download_success:
                 print(" -> ПРОПУСК")
@@ -208,8 +210,8 @@ class SteppeClimateLoader:
                 else:
                     print("Пусто после очистки -> Skip")
 
-            except Exception as e:
-                print(f"Ошибка обработки: {e}")
+            except Exception as error:
+                logger.warning('METEO_RU, станция %s: ошибка обработки, станция пропущена: %s', wmo_id, error)
                 
         self.final_data = pd.concat(all_dfs, ignore_index=True) if all_dfs else pd.DataFrame()
         self.final_meta = pd.DataFrame(valid_meta)
@@ -218,8 +220,7 @@ class SteppeClimateLoader:
         print("\n[ШАГ 4] Сохранение...")
         
         if self.final_data.empty:
-            print("ОШИБКА: Нет данных для сохранения.")
-            return
+            raise ValueError('Нет данных для сохранения.')
 
         date_columns = ['Year', 'Month', 'Day']
         keys = ['WMO', *date_columns]
@@ -269,12 +270,12 @@ class SteppeClimateLoader:
         if self.final_meta.empty: return
 
         try:
-            import rioxarray
+            import rioxarray  # Регистрирует accessor .rio.
             from matplotlib.colors import LightSource, LinearSegmentedColormap
             HAS_RASTER = True
-        except ImportError:
+        except ImportError as error:
             HAS_RASTER = False
-            print("  ! rioxarray не найден.")
+            logger.warning('Карта станций METEO_RU будет построена без рельефа: %s', error)
 
         # Путь к ETOPO1
         relief_path = self.base_dir / "maps_relief" / "ETOPO1_Ice_g_geotiff.tif"
@@ -358,12 +359,12 @@ class SteppeClimateLoader:
                 cbar = plt.colorbar(sm, ax=ax, fraction=0.015, pad=0.02)
                 cbar.set_label('Высота над уровнем моря, м', fontsize=12)
                 
-            except Exception as e:
-                print(f"  ! Ошибка ETOPO1: {e}")
+            except Exception as error:
+                logger.warning('Карта станций METEO_RU будет построена без рельефа %s: %s', relief_path, error)
                 self.steppe_mask.plot(ax=ax, color='wheat', alpha=0.5, zorder=1) # wheat светлее orange
         else:
             if not relief_path.exists():
-                print(f"  ! Файл ETOPO1 не найден: {relief_path}")
+                logger.warning('Файл рельефа ETOPO1 не найден: %s', relief_path)
             self.steppe_mask.plot(ax=ax, color='wheat', alpha=0.5, zorder=1)
 
         # 3. ГРАНИЦЫ СТЕПЕЙ (Коричневый контур)
@@ -408,15 +409,24 @@ class SteppeClimateLoader:
     def run(self):
         print("=== ЗАПУСК СИСТЕМЫ СБОРА ДАННЫХ (ETL) ===")
         start_time = time.time()
+        for stage, step in (
+            ('подготовка степной маски', self.step_1_create_mask),
+            ('поиск станций', self.step_2_find_stations),
+            ('скачивание и обработка наблюдений', self.step_3_download_data),
+            ('сохранение наблюдений', self.step_4_save),
+        ):
+            try:
+                step()
+            except Exception as error:
+                logger.error('Критический сбой METEO_RU, %s: %s', stage, error)
+                raise
+
         try:
-            self.step_1_create_mask()
-            self.step_2_find_stations()
-            self.step_3_download_data()
-            self.step_4_save()
             self.step_5_visualize()
-            print(f"\n=== ГОТОВО (Время: {time.time() - start_time:.1f} сек) ===")
-        except Exception as e:
-            print(f"\n!!! КРИТИЧЕСКАЯ ОШИБКА: {e}")
+        except Exception:
+            logger.exception('Не удалось завершить построение карты станций METEO_RU (%s, %s)',
+                             self.file_map_png, self.file_map_tiff)
+        print(f"\n=== ГОТОВО (Время: {time.time() - start_time:.1f} сек) ===")
 
 if __name__ == "__main__":
     PROJECT_DIR = Path(__file__).resolve().parent.parent.parent

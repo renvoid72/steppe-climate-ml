@@ -8,18 +8,14 @@
 """
 
 import sys
-import os
 import time
 from datetime import datetime
 from pathlib import Path
 import pandas as pd
-import warnings
 from kursach011_modules.project_settings import (
     ANALYSIS_YEAR, VALIDATION_START_YEAR, VALIDATION_END_YEAR,
     forecast_filename, mlp_diagnostics_dir, results_dir, validation_filename,
 )
-
-warnings.filterwarnings('ignore')
 
 # --- КОНСТАНТЫ ПУТЕЙ ---
 PROJECT_DIR = Path(__file__).resolve().parent.parent

@@ -4,9 +4,12 @@ import calendar
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -33,6 +36,48 @@ class SeasonalPostprocessingTest(unittest.TestCase):
         self.output = self.root / 'output'
         self.log = StringIO()
         self.enterContext(redirect_stdout(self.log))
+
+    def test_imports_preserve_external_warnings(self):
+        script = """
+from importlib import import_module
+import sys
+import warnings
+
+message = 'warning from code outside the project'
+hidden = []
+for module in sys.argv[1:]:
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.filterwarnings('always', message=message, category=UserWarning)
+        import_module(module)
+        warnings.warn(message, UserWarning)
+        if not any(str(item.message) == message for item in seen):
+            hidden.append(module)
+if hidden:
+    sys.exit('External warning hidden by: ' + ', '.join(hidden))
+"""
+        result = subprocess.run(
+            [sys.executable, '-B', '-X', 'utf8', '-c', script, 'kursach011', 'kursach011_analytics',
+             'kursach011_cross_correlation', 'kursach011_eof', 'kursach011_forecast_report', 'kursach011_lstm'],
+            cwd=Path(__file__).resolve().parent, capture_output=True, encoding='utf-8', check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_correlation_preserves_pair_counts_for_constant_series(self):
+        rows = pd.DataFrame({
+            'WMO': [1] * 12, 'Latitude_meteo': 52, 'Longitude_meteo': 48,
+            'Fact_meteo': 5.0, 'Fact_cru': np.arange(12, dtype=float),
+        })
+        for column in ('Fact_meteo', 'Fact_cru'):
+            with self.subTest(constant_column=column), warnings.catch_warnings():
+                warnings.simplefilter('error', RuntimeWarning)
+                data = rows if column == 'Fact_meteo' else rows.assign(
+                    Fact_meteo=rows['Fact_cru'], Fact_cru=rows['Fact_meteo'],
+                )
+                stations, summary = correlation.summarize_correlations(data, 'Fact_cru')
+                self.assertTrue(stations.empty)
+                self.assertEqual(summary['n_pairs'], 12)
+                self.assertTrue(np.isnan(summary['overall_r']))
+                self.assertTrue(np.isnan(summary['mean_station_r']))
 
     def test_correlation_pairs_are_independent_of_meteo_validation_and_cru_forecast_facts(self):
         meteo = self.root / 'meteo_ru'

@@ -17,6 +17,48 @@ class MeteoPrecipitationTest(unittest.TestCase):
         self.loader = SteppeClimateLoader(self.base_dir)
         self.enterContext(redirect_stdout(StringIO()))
 
+    def test_main_stops_after_mandatory_meteo_step_fails(self):
+        import kursach011
+
+        with (
+            patch.object(kursach011, 'PROJECT_DIR', self.base_dir),
+            patch.object(kursach011, 'ensure_cru_csv') as prepare_cru,
+            self.assertLogs('kursach011_modules.meteo_loader', level='ERROR') as messages,
+            self.assertRaises(FileNotFoundError),
+        ):
+            kursach011.main([])
+
+        prepare_cru.assert_not_called()
+        self.assertIn('подготовка степной маски', messages.output[0])
+        self.assertIn(str(self.loader.path_eco), messages.output[0])
+
+    def test_loader_fails_if_no_observations_can_be_saved(self):
+        with (
+            patch.multiple(self.loader, step_1_create_mask=lambda: None,
+                           step_2_find_stations=lambda: None, step_3_download_data=lambda: None),
+            patch.object(self.loader, 'step_5_visualize') as draw,
+            self.assertLogs('kursach011_modules.meteo_loader', level='ERROR') as messages,
+            self.assertRaisesRegex(ValueError, 'Нет данных'),
+        ):
+            self.loader.run()
+
+        draw.assert_not_called()
+        self.assertIn('сохранение наблюдений', messages.output[0])
+
+    def test_optional_station_map_failure_is_logged_after_saving(self):
+        with (
+            patch.multiple(self.loader, step_1_create_mask=lambda: None,
+                           step_2_find_stations=lambda: None, step_3_download_data=lambda: None),
+            patch.object(self.loader, 'step_4_save') as save,
+            patch.object(self.loader, 'step_5_visualize', side_effect=OSError('ошибка записи TIFF')),
+            self.assertLogs('kursach011_modules.meteo_loader', level='ERROR') as messages,
+        ):
+            self.loader.run()
+
+        save.assert_called_once_with()
+        self.assertIn(str(self.loader.file_map_tiff), messages.output[0])
+        self.assertIn('ошибка записи TIFF', messages.output[0])
+
     def export_daily(self, daily):
         for flag in ('tmin_flag', 'tavg_flag', 'tmax_flag', 'prcp_flag'):
             if flag not in daily.columns:

@@ -12,7 +12,6 @@ import sys
 import os
 import time
 from pathlib import Path
-import warnings
 import numpy as np
 import pandas as pd
 from sklearn.preprocessing import StandardScaler
@@ -37,8 +36,6 @@ from kursach011_modules.project_settings import (
     cru_csv_path, forecast_filename, results_dir, validation_filename,
 )
 from prepare_cru import ensure_cru_csv
-
-warnings.filterwarnings('ignore')
 
 # --- СИСТЕМНЫЕ ПУТИ ---
 PROJECT_DIR = Path(__file__).resolve().parent.parent

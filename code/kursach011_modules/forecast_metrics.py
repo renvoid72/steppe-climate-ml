@@ -27,6 +27,13 @@ def paired_predictions(predictions, *, value_columns=('Fact', 'Forecast')):
     return pairs.loc[finite].assign(Date=lambda rows: pd.to_datetime(rows['Date'])).dropna(subset=['Date'])
 
 
+def pearson_correlation(first, second):
+    """Вычисляет корреляцию Пирсона для сопоставленных конечных пар."""
+    if len(first) < 2 or first.nunique() < 2 or second.nunique() < 2:
+        return np.nan
+    return first.corr(second)
+
+
 def calculate_forecast_metrics(pairs, target_var):
     """Рассчитывает метрики по парам «станция — месяц» и по календарным месяцам."""
     months = pairs['Date'].dt.to_period('M')
