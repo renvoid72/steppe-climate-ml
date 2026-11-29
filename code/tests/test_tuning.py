@@ -15,7 +15,8 @@ from sklearn.exceptions import ConvergenceWarning
 from forecast_report import ForecastReporter
 from modules import mlp_check, tuning_lab
 from modules.annual_forecast import ANNUAL_FORECAST_MODE
-from modules.forecast_engine import LongTermValidator, StandardForecaster
+from modules.forecast_engine import ForecastTimings, LongTermValidator, StandardForecaster
+from modules.forecast_metrics import calculate_climatology_comparison, station_month_climatology
 from modules.mlp_check import MLP, RF, compare_releases, summarize_seeds
 from modules.mlp_diagnostics import MlpDiagnostics
 from modules.model_parameters import (
@@ -149,8 +150,9 @@ class MlpDiagnosticsTest(TestCase):
             warnings.simplefilter('ignore', ConvergenceWarning)
             monthly.run(1989, self.dataset)
             annual.run(1989, self.dataset, end_year=1989)
-            reporter.run_standard_forecast_report(1989, self.dataset)
-            reporter.run_validation_report(1989, self.dataset, end_year=1989)
+            with patch.object(reporter, '_report_model', wraps=reporter._report_model) as report_model:
+                reporter.run_standard_forecast_report(1989, self.dataset)
+                reporter.run_validation_report(1989, self.dataset, end_year=1989)
             with (
                 patch.object(tuning_lab, 'BASE_DIR', self.base_dir),
                 patch.object(tuning_lab, 'BEST_PARAMS', {self.dataset: active}),
@@ -160,6 +162,26 @@ class MlpDiagnosticsTest(TestCase):
                 patch.object(sys, 'argv', ['tuning_lab.py', '--mode', ANNUAL_FORECAST_MODE]),
             ):
                 tuning_lab.main()
+
+        exports = {
+            'Стандартный прогноз (1989)': (monthly.output_dir, 'CRU_CEDA_{}_1989.csv'),
+            'Валидация (1989-1989)': (annual.output_dir, 'Validation_CRU_CEDA_{}_1989-1989.csv'),
+        }
+        self.assertEqual(report_model.call_count, 4)
+        report_metrics = pd.DataFrame(reporter.accuracy_table)
+        climatology = station_month_climatology(self.source, [1989])
+        for call in report_model.call_args_list:
+            rows, _, timings, block, _, _, target = call.args
+            folder, pattern = exports[block]
+            with self.subTest(block=block, target=target):
+                saved = pd.read_csv(folder / pattern.format(target), parse_dates=['Date'], float_precision='round_trip')
+                pd.testing.assert_frame_equal(rows.reset_index(drop=True), saved[rows.columns], check_exact=True)
+                expected = pd.DataFrame(calculate_climatology_comparison(saved, climatology, target))
+                actual = report_metrics.loc[report_metrics['Блок'].eq(block) & report_metrics['Параметр'].eq(target)]
+                pd.testing.assert_frame_equal(actual[expected.columns].reset_index(drop=True), expected)
+                self.assertGreater(timings.fit_seconds, 0)
+                self.assertGreater(timings.predict_seconds, 0)
+        self.assertEqual(list(reporter.output_dir.glob('*.csv')), [])
 
         files = (
             ('standard_forecast/CRU_CEDA_DTR_1989.json', MONTHLY_FORECAST_MODE, 12),
@@ -280,13 +302,18 @@ class ModelParametersTest(TestCase):
         self.save_neighbors(ANNUAL_FORECAST_MODE, 42)
         reporter = ForecastReporter(self.output, self.output)
         features = pd.DataFrame({'Feature': [0., 1.], self.target: [1., 2.]})
-        with patch('forecast_report.build_regressor') as build:
+        timings = ForecastTimings()
+        with (
+            patch('modules.forecast_engine.build_regressor') as build,
+            patch('modules.forecast_engine.perf_counter', side_effect=(1, 3, 5, 8, 10, 14, 17, 22)),
+        ):
             build.return_value.predict.return_value = np.array([1.])
-            reporter._timed_fit_predict(features, features.iloc[:1], self.model, self.target, self.dataset)
-            reporter._timed_fit_predict(
-                features, features.iloc[:1], self.model, self.target, self.dataset, mode=ANNUAL_FORECAST_MODE,
-            )
+            for mode in (MONTHLY_FORECAST_MODE, ANNUAL_FORECAST_MODE):
+                reporter._fit_predict_model(
+                    features, features.iloc[:1], self.model, self.target, self.dataset, mode=mode, timings=timings,
+                )
         self.assertEqual([call.args[2]['n_neighbors'] for call in build.call_args_list], [21, 42])
+        self.assertEqual(timings, ForecastTimings(fit_seconds=6, predict_seconds=8))
         self.path.write_text('{}', encoding='utf-8')
         with self.assertRaisesRegex(ValueError, 'не удалось прочитать параметры'):
             read_model_parameters(self.path)
