@@ -36,6 +36,7 @@ from modules.project_settings import (
     cru_csv_path, forecast_filename, results_dir, validation_filename,
 )
 from modules.prepare_cru import ensure_cru_csv
+from modules.reporting import DualLogger
 
 # --- СИСТЕМНЫЕ ПУТИ ---
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -63,30 +64,6 @@ for p in [str(CODE_DIR), str(MODULES_DIR), str(PROJECT_DIR)]:
 
 from modules.meteo_data import load_monthly_meteo
 from modules.meteo_loader import SteppeClimateLoader
-
-
-# ==============================================================================
-# ЛОГГЕР ДЛЯ ДУБЛИРОВАНИЯ В КОНСОЛЬ И В ТЕКСТОВЫЙ ФАЙЛ
-# ==============================================================================
-class DualLogger:
-    """Дублирует все выводы print одновременно в консоль и в файл отчета."""
-    def __init__(self, filepath):
-        self.filepath = filepath
-        self.filepath.parent.mkdir(parents=True, exist_ok=True)
-        self.file = open(filepath, 'w', encoding='utf-8')
-        self.terminal = sys.stdout
-
-    def write(self, message):
-        self.terminal.write(message)
-        self.file.write(message)
-
-    def flush(self):
-        self.terminal.flush()
-        self.file.flush()
-
-    def close(self):
-        if not self.file.closed:
-            self.file.close()
 
 
 # ==============================================================================
@@ -595,44 +572,38 @@ def main():
     sys.stdout.write(f"\n>>> [ИНФОРМАЦИЯ О СИСТЕМЕ] Вычисления выполняются на устройстве: {device_info} <<<\n\n")
     sys.stdout.flush()
 
-    # Направляем поток вывода в DualLogger (файл + консоль)
-    logger = DualLogger(REPORT_FILE)
-    sys.stdout = logger
+    with DualLogger(REPORT_FILE):
+        t_global_start = time.perf_counter()
 
-    t_global_start = time.perf_counter()
+        print("="*100)
+        print("      ОТЧЕТ ПО ВРЕМЕНИ ОБУЧЕНИЯ, СКОРОСТИ ВЫЧИСЛЕНИЙ И ТОЧНОСТИ МОДЕЛЕЙ ПРОГНОЗИРОВАНИЯ (LSTM)")
+        print("="*100)
 
-    print("="*100)
-    print("      ОТЧЕТ ПО ВРЕМЕНИ ОБУЧЕНИЯ, СКОРОСТИ ВЫЧИСЛЕНИЙ И ТОЧНОСТИ МОДЕЛЕЙ ПРОГНОЗИРОВАНИЯ (LSTM)")
-    print("="*100)
+        # 1. Проверка ETL (исходных данных)
+        meteo_file = PROJECT_DIR / "meteo_ru" / "all_steppe_data.txt"
+        if not meteo_file.exists():
+            SteppeClimateLoader(PROJECT_DIR).run()
 
-    # 1. Проверка ETL (исходных данных)
-    meteo_file = PROJECT_DIR / "meteo_ru" / "all_steppe_data.txt"
-    if not meteo_file.exists():
-        SteppeClimateLoader(PROJECT_DIR).run()
+        ensure_cru_csv(PROJECT_DIR)
 
-    ensure_cru_csv(PROJECT_DIR)
+        # 2. Инициализация движка
+        engine = LSTMFORECASTENGINE(base_dir=PROJECT_DIR, lookback_window=12)
 
-    # 2. Инициализация движка
-    engine = LSTMFORECASTENGINE(base_dir=PROJECT_DIR, lookback_window=12)
+        # 3. Стандартный прогноз на следующий месяц
+        engine.run_standard_forecast(target_year=ANALYSIS_YEAR, dataset_name='METEO_RU')
+        engine.run_standard_forecast(target_year=ANALYSIS_YEAR, dataset_name='CRU_CEDA')
 
-    # 3. Стандартный прогноз на следующий месяц
-    engine.run_standard_forecast(target_year=ANALYSIS_YEAR, dataset_name='METEO_RU')
-    engine.run_standard_forecast(target_year=ANALYSIS_YEAR, dataset_name='CRU_CEDA')
+        # 4. Долгосрочная валидация
+        engine.run_validation(split_year=VALIDATION_START_YEAR, dataset_name='METEO_RU', end_year=VALIDATION_END_YEAR)
+        engine.run_validation(split_year=VALIDATION_START_YEAR, dataset_name='CRU_CEDA', end_year=VALIDATION_END_YEAR)
 
-    # 4. Долгосрочная валидация
-    engine.run_validation(split_year=VALIDATION_START_YEAR, dataset_name='METEO_RU', end_year=VALIDATION_END_YEAR)
-    engine.run_validation(split_year=VALIDATION_START_YEAR, dataset_name='CRU_CEDA', end_year=VALIDATION_END_YEAR)
+        # 5. Итоговая сводка
+        engine.print_final_summary()
 
-    # 5. Итоговая сводка
-    engine.print_final_summary()
-
-    t_global_end = time.perf_counter()
-    print(f"\n  [Суммарное время выполнения всех расчетов: {t_global_end - t_global_start:.3f} сек]")
-    print(f">>> ВСЕ РАСЧЕТЫ УСПЕШНО ЗАВЕРШЕНЫ! Результаты: {RESULTS_DIR} <<<")
-    print(f">>> Отчет сохранен в файл: {REPORT_FILE} <<<\n")
-
-    logger.close()
-    sys.stdout = logger.terminal
+        t_global_end = time.perf_counter()
+        print(f"\n  [Суммарное время выполнения всех расчетов: {t_global_end - t_global_start:.3f} сек]")
+        print(f">>> ВСЕ РАСЧЕТЫ УСПЕШНО ЗАВЕРШЕНЫ! Результаты: {RESULTS_DIR} <<<")
+        print(f">>> Отчет сохранен в файл: {REPORT_FILE} <<<\n")
 
 
 if __name__ == "__main__":

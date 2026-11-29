@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 import json
+from dataclasses import dataclass
 from hashlib import sha256
+from time import perf_counter
 
 import pandas as pd
 import numpy as np
@@ -42,6 +44,12 @@ REGRESSORS = {
     'K-Neighbors': KNeighborsRegressor,
     'MLP Neural Network': MLPRegressor,
 }
+
+
+@dataclass
+class ForecastTimings:
+    fit_seconds: float = 0.0
+    predict_seconds: float = 0.0
 
 
 def prepare_monthly_forecast_data(monthly, dataset_name):
@@ -284,8 +292,8 @@ class BaseForecaster:
         self.mlp_diagnostics.save(self.diagnostics_dir / Path(filename).with_suffix('.json'))
         self.mlp_diagnostics = MlpDiagnostics()
 
-    def _build_model(self, model_name, target_var, dataset_name):
-        params = self.model_parameters(model_name, target_var, dataset_name)
+    def _build_model(self, model_name, target_var, dataset_name, *, mode=None):
+        params = self.model_parameters(model_name, target_var, dataset_name, mode=mode)
         return build_regressor(self.model_classes[model_name], model_name, params)
 
     def _model_metadata(self, model_name, target_var, dataset_name, training):
@@ -296,17 +304,66 @@ class BaseForecaster:
             'training': training,
         }
 
-    def _fit_predict_model(self, df_train, df_test, model_name, target_var, dataset_name, *, y_train=None):
-        model = self._build_model(model_name, target_var, dataset_name)
+    def _fit_predict_model(
+        self, df_train, df_test, model_name, target_var, dataset_name, *, y_train=None, mode=None, timings=None,
+    ):
+        model = self._build_model(model_name, target_var, dataset_name, mode=mode)
         X_train, X_test, y_train = prepare_regression_inputs(df_train, df_test, target_var, y_train)
-        self._fit_regressor(model, X_train, y_train, df_test, target_var, dataset_name)
-        return restore_regression_predictions(model.predict(X_test), target_var)
+        if timings is not None:
+            fit_start = perf_counter()
+        self._fit_regressor(model, X_train, y_train, df_test, target_var, dataset_name, mode=mode)
+        if timings is not None:
+            timings.fit_seconds += perf_counter() - fit_start
+            predict_start = perf_counter()
+        predictions = model.predict(X_test)
+        if timings is not None:
+            timings.predict_seconds += perf_counter() - predict_start
+        return restore_regression_predictions(predictions, target_var)
+
+    def _monthly_model_forecast(
+        self, monthly, train_rows, forecast_rows, forecast_dates, model_name, target_var, dataset_name, *, timings=None,
+    ):
+        """Собирает строки прогноза и сведения об обучении для месячных выпусков одной модели."""
+        results = []
+        training = []
+        for date, df_train, df_pred in monthly_splits(train_rows, forecast_rows, forecast_dates):
+            if not self._can_predict(df_train, df_pred, model_name, target_var, dataset_name, mode=MONTHLY_FORECAST_MODE):
+                continue
+
+            predictions = self._fit_predict_model(
+                df_train, df_pred, model_name, target_var, dataset_name, mode=MONTHLY_FORECAST_MODE, timings=timings,
+            )
+            training.append(training_split(date, df_train['Date']))
+            rows = df_pred[['Date', 'WMO', 'Latitude', 'Longitude']].copy()
+            rows['Forecast'] = predictions
+            facts = monthly.loc[monthly['Date'] == date, ['WMO', target_var]]
+            rows['Fact'] = rows['WMO'].map(dict(zip(facts['WMO'], facts[target_var])))
+            rows['Model'] = model_name
+            rows['Target_Var'] = target_var
+            results.append(rows)
+
+        return pd.concat(results) if results else pd.DataFrame(columns=FORECAST_COLUMNS), training
 
     def annual_model_splits(self, features, targets, test_years, model_name, target_var, dataset_name):
         for train, test in annual_splits(features, targets, test_years):
             df_train, df_test = features.loc[train], features.loc[test]
             if self._can_predict(df_train, df_test, model_name, target_var, dataset_name, mode=ANNUAL_FORECAST_MODE):
                 yield df_train, df_test, targets[train], targets[test]
+
+    def _annual_model_forecast(self, features, targets, years, model_name, target_var, dataset_name, *, timings=None):
+        """Собирает помесячные строки и сведения об обучении для годовых выпусков одной модели."""
+        results = []
+        training = []
+        splits = self.annual_model_splits(features, targets, years, model_name, target_var, dataset_name)
+        for df_train, df_test, y_train, facts in splits:
+            predictions = self._fit_predict_model(
+                df_train, df_test, model_name, target_var, dataset_name,
+                y_train=y_train, mode=ANNUAL_FORECAST_MODE, timings=timings,
+            )
+            training.append(training_split(df_test['Date'].iat[0], df_train['Date'], horizon_months=12))
+            results.append(annual_prediction_rows(df_test, predictions, facts, model_name, target_var))
+
+        return pd.concat(results) if results else pd.DataFrame(columns=FORECAST_COLUMNS), training
 
 # ============================================================================
 # СТАНДАРТНЫЙ ПРОГНОЗ НА СЛЕДУЮЩИЙ МЕСЯЦ
@@ -346,33 +403,12 @@ class StandardForecaster(BaseForecaster):
             
             for model_name in self.model_classes.keys():
                 print(f"  Модель: {model_name}...", end=" ", flush=True)
-                model_results = []
-                training = []
-                
-                # Walk-Forward по месяцам
-                for forecast_date, df_train, df_pred in monthly_splits(train_rows, eligible_forecasts, forecast_dates):
-                    if not self._can_predict(df_train, df_pred, model_name, target_var, dataset_name):
-                        continue
-                    
-                    preds = self._fit_predict_model(df_train, df_pred, model_name, target_var, dataset_name)
-                    training.append(training_split(forecast_date, df_train['Date']))
-                    
-                    res = df_pred[['Date', 'WMO', 'Latitude', 'Longitude']].copy()
-                    res['Forecast'] = preds
-                    
-                    # ===> СОХРАНЕНИЕ ФАКТА <===
-                    facts_slice = df_full[df_full['Date'] == forecast_date][['WMO', target_var]]
-                    facts_map = dict(zip(facts_slice['WMO'], facts_slice[target_var]))
-                    res['Fact'] = res['WMO'].map(facts_map)
-                    
-                    res['Model'] = model_name
-                    res['Target_Var'] = target_var
-                    model_results.append(res)
-
-                results = pd.concat(model_results) if model_results else pd.DataFrame(columns=FORECAST_COLUMNS)
+                results, training = self._monthly_model_forecast(
+                    df_full, train_rows, eligible_forecasts, forecast_dates, model_name, target_var, dataset_name,
+                )
                 pairs = paired_predictions(results)
                 self._print_coverage(len(forecast_rows), len(eligible_forecasts), len(results), len(pairs))
-                if model_results:
+                if not results.empty:
                     all_predictions.append(results)
                     models[model_name] = self._model_metadata(model_name, target_var, dataset_name, training)
                 else:
@@ -438,18 +474,10 @@ class LongTermValidator(BaseForecaster):
             for model_name in self.model_classes:
                 print(f"    {model_name}:")
                 print(f"      Пар станция-год до отбора: {candidate_count}, после отбора: {eligible_count}")
-                model_results = []
-                training = []
-                splits = self.annual_model_splits(features, targets, test_years, model_name, target_var, dataset_name)
-                for df_train, df_test, y_train, facts in splits:
-                    predictions = self._fit_predict_model(
-                        df_train, df_test, model_name, target_var, dataset_name, y_train=y_train,
-                    )
-                    training.append(training_split(df_test['Date'].iat[0], df_train['Date'], horizon_months=12))
-                    model_results.append(annual_prediction_rows(df_test, predictions, facts, model_name, target_var))
-
-                results = pd.concat(model_results) if model_results else pd.DataFrame(columns=FORECAST_COLUMNS)
-                if model_results:
+                results, training = self._annual_model_forecast(
+                    features, targets, test_years, model_name, target_var, dataset_name,
+                )
+                if not results.empty:
                     all_predictions.append(results)
                     models[model_name] = self._model_metadata(model_name, target_var, dataset_name, training)
                 else:

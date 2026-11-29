@@ -306,7 +306,9 @@ class ForecastHistoryTest(unittest.TestCase):
         after = prepare_annual_features(changed, 2025).loc[lambda rows: rows['Date'].dt.year == 2024]
         pd.testing.assert_frame_equal(before, after, check_exact=True)
 
-        def predict(train, test, model_name, target_var, dataset_name, *, y_train):
+        def predict(train, test, model_name, target_var, dataset_name, *, y_train, mode, timings):
+            self.assertEqual(mode, ANNUAL_FORECAST_MODE)
+            self.assertIsNone(timings)
             year = test['Date'].dt.year.unique().item()
             self.assertTrue((train['Date'].dt.year < year).all())
             months = np.tile(np.arange(1, 13), (len(train), 1))
