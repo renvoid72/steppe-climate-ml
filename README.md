@@ -142,7 +142,7 @@ Random Forest, KNN и MLP используют календарные лаги �
 
 | Команда | Назначение |
 | --- | --- |
-| `python code/map_meteo.py` | Карта станций по сохранённым координатам и ГИС-слоям. |
+| `python code/main.py --station-map` | Карта станций по сохранённым координатам и ГИС-слоям. |
 | `python code/forecast_report.py` | Сборка отчёта о времени и точности RF, KNN и MLP по сохранённым CSV/JSON. |
 | `python code/lstm.py` | Обучение LSTM и отчёты в `output011_modules/lstm/`. |
 | `python code/analytics.py` | Аналитические таблицы и карты по сохранённым результатам валидации. |

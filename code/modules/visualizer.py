@@ -97,6 +97,11 @@ def plot_interpolated_map(ax, da, points, values, *, cmap, vmin, vmax):
     return im
 
 
+def save_map_images(figure, png_path, tiff_path):
+    figure.savefig(png_path, dpi=200)
+    figure.savefig(tiff_path, dpi=300, format='tiff', pil_kwargs={'compression': 'tiff_lzw'})
+
+
 class BaseVisualizer:
     def __init__(self, base_dir, results_dir, subfolder_name):
         self.base_dir = Path(base_dir)

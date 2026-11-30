@@ -128,10 +128,27 @@ _INPUT_REUSE_MIGRATION = {
 }
 
 
+# Перенос сценария карты станций (#69) изменил хеш meteo_loader.py,
+# сохранив чтение и агрегацию исходных данных. Пары учитывают LF и CRLF.
+_STATION_MAP_MIGRATION = {
+    '1e1281e30dbb777043f96d9ce123cb618c961d0a3758cc165532b8ae3ab4bc6b':
+        'd73787c4f74ca9ba6dd23e50b48333b8c5d903254d4dd44f5dde53705594718f',
+    'ea081c360f61b8c812865d1ac648dcf69f9740aaefba37a3de80d8f3afeda0e1':
+        '7fa5cce808457c417054af15a9cc7c1464f7767e65881d4e507992bc94acbf6f',
+    '54e5be3dabb53bf358388760d45fe57beb18e3f3f21db406c9cb7d91ce736d9e':
+        '732d15eed3dbe93f7f7b6beed940e6c63d32b76baf9e69f0e66a16b26b651a1c',
+    'd074ec5d850b14a5971cf50b57ffc759466fd09b07b154a04b74b92661f8bbfb':
+        'c0cd2230d37500dd1bdf1bf2e615e4e76b4eab40da1c4ae6cce1397f5e69658f',
+}
+
+
 def compatible_code_hashes(current):
-    previous = _INPUT_REUSE_MIGRATION.get(current)
-    original = _TIMING_MIGRATION.get(previous or current)
-    return tuple(digest for digest in (current, previous, original) if digest is not None)
+    hashes = [current]
+    for migration in (_STATION_MAP_MIGRATION, _INPUT_REUSE_MIGRATION, _TIMING_MIGRATION):
+        previous = migration.get(hashes[-1])
+        if previous is not None:
+            hashes.append(previous)
+    return tuple(hashes)
 
 
 def same_forecast_settings(saved, current, code_key):

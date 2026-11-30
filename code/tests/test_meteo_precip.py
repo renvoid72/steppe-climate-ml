@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 import pandas as pd
 
@@ -50,6 +50,65 @@ class MeteoPrecipitationTest(unittest.TestCase):
         prepare_cru.assert_not_called()
         self.assertIn('подготовка степной маски', messages.output[0])
         self.assertIn(str(self.loader.path_eco), messages.output[0])
+
+    def test_full_run_builds_station_map_once_with_or_without_prepared_data(self):
+        import main
+
+        for prepared in (False, True):
+            with self.subTest(prepared=prepared):
+                if prepared:
+                    self.loader.file_data.touch()
+                    self.loader.file_coords.write_text('WMO Name Lat Lon\n1 Station 52 48\n', encoding='utf-8')
+
+                with (
+                    patch.multiple(main, PROJECT_DIR=self.base_dir, RESULTS_DIR=self.base_dir,
+                                   ensure_cru_csv=DEFAULT, StandardForecaster=DEFAULT,
+                                   LongTermValidator=DEFAULT, StandardForecastVisualizer=DEFAULT,
+                                   ValidationVisualizer=DEFAULT),
+                    patch.object(main, 'SteppeClimateLoader', return_value=self.loader),
+                    patch('modules.tuning_lab.main'),
+                    patch('lstm.main'),
+                    patch('forecast_report.main'),
+                    patch('analytics.main'),
+                    patch('eof.main'),
+                    patch('cross_correlation.main'),
+                    patch.multiple(self.loader, step_1_create_mask=DEFAULT, step_2_find_stations=DEFAULT,
+                                   step_3_download_data=DEFAULT, step_4_save=DEFAULT, step_5_visualize=DEFAULT)
+                    as steps,
+                ):
+                    main.main([])
+
+                steps['step_1_create_mask'].assert_called_once_with()
+                steps['step_5_visualize'].assert_called_once_with()
+                self.assertEqual(steps['step_3_download_data'].call_count, int(not prepared))
+                if prepared:
+                    self.assertEqual(self.loader.final_meta['WMO'].tolist(), [1])
+
+    def test_station_map_command_only_uses_saved_coordinates(self):
+        import main
+
+        with (
+            patch.object(main, 'PROJECT_DIR', self.base_dir),
+            patch.object(main, 'SteppeClimateLoader', return_value=self.loader),
+            patch.object(main, 'ensure_cru_csv') as prepare_cru,
+            patch.object(self.loader, 'run') as download,
+            patch.object(self.loader, 'step_1_create_mask') as mask,
+            patch.object(self.loader, 'step_5_visualize') as draw,
+            redirect_stdout(StringIO()) as output,
+        ):
+            main.main(['--station-map'])
+            self.assertIn(str(self.loader.file_coords), output.getvalue())
+            mask.assert_not_called()
+            draw.assert_not_called()
+
+            self.loader.file_coords.write_text('WMO Name Lat Lon\n1 Station 52 48\n', encoding='utf-8')
+            main.main(['--station-map'])
+
+        mask.assert_called_once_with()
+        draw.assert_called_once_with()
+        prepare_cru.assert_not_called()
+        download.assert_not_called()
+        self.assertEqual(self.loader.final_meta['WMO'].tolist(), [1])
 
     def test_loader_fails_if_no_observations_can_be_saved(self):
         with (

@@ -39,7 +39,9 @@ FORECAST_VALUE_COLUMNS = ['Fact', *FORECAST_MODELS]
 # Добавляем путь к коду в sys.path, чтобы импортировать BaseVisualizer
 sys.path.append(str(PROJECT_DIR / "code"))
 try:
-    from modules.visualizer import BaseVisualizer, MAP_GRID_STEP, interpolate_map, plot_interpolated_map
+    from modules.visualizer import (
+        BaseVisualizer, MAP_GRID_STEP, interpolate_map, plot_interpolated_map, save_map_images,
+    )
     HAS_VISUALIZER = True
 except ImportError as e:
     HAS_VISUALIZER = False
@@ -433,9 +435,7 @@ def generate_map_atlas(dataset_info):
                 
                 plt.tight_layout()
                 
-                # Сохраняем форматы
-                plt.savefig(png_path, dpi=200)
-                plt.savefig(tiff_path, dpi=300, format='tiff', pil_kwargs={'compression': 'tiff_lzw'})
+                save_map_images(fig, png_path, tiff_path)
                 plt.close()
                 
                 total_maps += 1

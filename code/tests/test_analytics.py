@@ -91,7 +91,7 @@ class AnalyticsTest(unittest.TestCase):
         with (
             patch.object(analytics, 'BaseVisualizer') as visualizer,
             patch.object(analytics, 'plot_interpolated_map', wraps=analytics.plot_interpolated_map) as plot,
-            patch.object(analytics.plt, 'savefig') as save,
+            patch('matplotlib.figure.Figure.savefig') as save,
         ):
             visualizer.return_value.world_map = None
             visualizer.return_value.clip_map.side_effect = lambda data, name: data
