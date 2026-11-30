@@ -32,7 +32,9 @@ CORR_DIR = RESULTS_DIR / "cross_correlation_analysis"
 # Добавляем путь к коду в sys.path, чтобы импортировать BaseVisualizer
 sys.path.append(str(PROJECT_DIR / "code"))
 try:
-    from modules.visualizer import BaseVisualizer, MAP_GRID_STEP, interpolate_map, plot_interpolated_map
+    from modules.visualizer import (
+        BaseVisualizer, MAP_GRID_STEP, interpolate_map, plot_interpolated_map, save_map_images,
+    )
     HAS_VISUALIZER = True
 except ImportError as e:
     HAS_VISUALIZER = False
@@ -220,8 +222,7 @@ class CrossCorrelationAnalyzer(BaseVisualizer):
         png_path = png_season_dir / f"{filename_base}.png"
         tiff_path = tiff_season_dir / f"{filename_base}.tif"
         
-        plt.savefig(png_path, dpi=200)
-        plt.savefig(tiff_path, dpi=300, format='tiff', pil_kwargs={'compression': 'tiff_lzw'})
+        save_map_images(fig, png_path, tiff_path)
         plt.close()
 
     def plot_scatter(self, x_vals, y_vals, r_coeff, xlabel, ylabel, title, filename, season_name):

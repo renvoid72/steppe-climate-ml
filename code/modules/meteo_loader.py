@@ -464,6 +464,18 @@ class SteppeClimateLoader:
         )
         plt.close()
         print(f"  -> Карты сохранены: .png и .tif")
+
+    def render_saved_station_map(self):
+        """Пересобирает карту по сохранённым координатам и ГИС-слоям."""
+        if not self.file_coords.is_file():
+            print(f'Файл координат не найден: {self.file_coords}. Сначала подготовьте данные METEO_RU.')
+            return
+
+        self.final_meta = pd.read_csv(self.file_coords, sep=r'\s+')
+        print(f'  -> Загружено {len(self.final_meta)} станций из файла.')
+        self.step_1_create_mask()
+        self.step_5_visualize()
+
     def run(self):
         print("=== ЗАПУСК СИСТЕМЫ СБОРА ДАННЫХ (ETL) ===")
         start_time = time.time()

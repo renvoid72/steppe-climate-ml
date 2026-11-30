@@ -21,13 +21,19 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='Выполняет полный расчёт и собирает результаты курсовой.')
     parser.add_argument('--force', action='store_true', help='Пересчитать прогнозы и валидацию при наличии готовых CSV.')
     parser.add_argument('--retune', action='store_true', help='Повторить подбор параметров RF, KNN и MLP.')
+    parser.add_argument('--station-map', action='store_true', help='Пересобрать карту станций по сохранённым координатам.')
     args = parser.parse_args(argv)
+
+    if args.station_map:
+        SteppeClimateLoader(PROJECT_DIR).render_saved_station_map()
+        return
 
     print("\n>>> СТАРТ ИНФОРМАЦИОННОЙ СИСТЕМЫ <<<\n")
     
     # 1. ETL (Если нужно)
     meteo_file, _ = meteo_input_files(PROJECT_DIR)
-    if not meteo_file.exists():
+    meteo_ready = meteo_file.exists()
+    if not meteo_ready:
         SteppeClimateLoader(PROJECT_DIR).run()
     
     ensure_cru_csv(PROJECT_DIR)
@@ -69,21 +75,21 @@ def main(argv=None):
     viz_val = ValidationVisualizer(base_dir=PROJECT_DIR, results_dir=RESULTS_DIR)
     viz_val.run(end_year_by_dataset=validation_end_years)
 
-    run_additional_stages(force=args.force, inputs=inputs)
+    run_additional_stages(force=args.force, inputs=inputs, build_station_map=meteo_ready)
 
     print(f"\n>>> ГОТОВО! Все результаты в папке: {RESULTS_DIR} <<<")
 
-def run_additional_stages(*, force, inputs):
+def run_additional_stages(*, force, inputs, build_station_map):
     import analytics
     import cross_correlation
     import eof
     import forecast_report
     import lstm
-    import map_meteo
 
     lstm.main(force=force, inputs=inputs)
     forecast_report.main(inputs=inputs)
-    map_meteo.main()
+    if build_station_map:
+        SteppeClimateLoader(PROJECT_DIR).render_saved_station_map()
     analytics.main(inputs=inputs)
     eof.main(inputs=inputs)
     cross_correlation.main(inputs=inputs)

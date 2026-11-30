@@ -38,7 +38,9 @@ EOF_DIR = RESULTS_DIR / "eof_results"
 # Добавляем путь к коду, чтобы импортировать BaseVisualizer
 sys.path.append(str(PROJECT_DIR / "code"))
 try:
-    from modules.visualizer import BaseVisualizer, MAP_GRID_STEP, interpolate_map, plot_interpolated_map
+    from modules.visualizer import (
+        BaseVisualizer, MAP_GRID_STEP, interpolate_map, plot_interpolated_map, save_map_images,
+    )
     HAS_VISUALIZER = True
 except ImportError as e:
     HAS_VISUALIZER = False
@@ -209,69 +211,31 @@ def export_historical_eof_series(*, inputs=None):
         print(f'   -> Файл успешно сохранен: {path.name}')
 
 
-def export_all_components_variance():
-    """Рассчитывает долю объясненной дисперсии для ВСЕХ доступных компонент по 5 регионам."""
-    print("\n5. Расчет и экспорт полной таблицы объясненной дисперсии (все компоненты)...")
-    
-    datasets_config = [
-        {
-            'name': 'METEO_RU',
-            'file_name': validation_filename('METEO_RU', 'DTR'),
-            'out_name': 'Meteo_RU_DTR_EOF_Variance_All.xlsx'
-        },
-        {
-            'name': 'METEO_RU',
-            'file_name': validation_filename('METEO_RU', 'Precip'),
-            'out_name': 'Meteo_RU_Precip_EOF_Variance_All.xlsx'
-        },
-        {
-            'name': 'CRU_CEDA',
-            'file_name': validation_filename('CRU_CEDA', 'DTR'),
-            'out_name': 'CRU_CEDA_DTR_EOF_Variance_All.xlsx'
-        },
-        {
-            'name': 'CRU_CEDA',
-            'file_name': validation_filename('CRU_CEDA', 'Precip'),
-            'out_name': 'CRU_CEDA_Precip_EOF_Variance_All.xlsx'
-        }
-    ]
-    
-    for item in datasets_config:
-        csv_path = RESULTS_DIR / 'validation_results' / 'csv_data' / item['file_name']
-        if not csv_path.exists():
-            print(f"Ошибка: Файл не найден: {csv_path.name}. Пропуск.")
-            continue
-            
-        out_path = EOF_DIR / item['out_name']
-        print(f"   Формирование файла: {item['out_name']}...")
-        
-        try:
-            df = read_validation_csv(csv_path, item['name'])
-        except ValueError as error:
-            print(error)
-            continue
-        with pd.ExcelWriter(out_path, engine='openpyxl') as writer:
-            for region, lon_min, lon_max in EOF_REGIONS:
-                matrix = eof_calendar_matrix(
-                    regional_rows(df, lon_min, lon_max), 'Fact', VALIDATION_START_YEAR, VALIDATION_END_YEAR,
-                )
-                try:
-                    _, pca, _ = fit_eof(matrix)
-                except EOFDataUnavailable as error:
-                    print(f'      {region}. Пропуск: {error}')
-                    pd.DataFrame({'Статус': [str(error)]}).to_excel(writer, sheet_name=region, index=False)
-                    continue
+def export_all_components_variance(df, out_path):
+    """Экспортирует объяснённую дисперсию всех компонент по регионам."""
+    print(f'   Расчет полной таблицы объясненной дисперсии: {out_path.name}...')
+    with pd.ExcelWriter(out_path, engine='openpyxl') as writer:
+        for region, lon_min, lon_max in EOF_REGIONS:
+            matrix = eof_calendar_matrix(
+                regional_rows(df, lon_min, lon_max), 'Fact', VALIDATION_START_YEAR, VALIDATION_END_YEAR,
+            )
+            try:
+                _, pca, _ = fit_eof(matrix)
+            except EOFDataUnavailable as error:
+                print(f'      {region}. Пропуск: {error}')
+                pd.DataFrame({'Статус': [str(error)]}).to_excel(writer, sheet_name=region, index=False)
+                continue
 
-                ev = pca.explained_variance_ratio_ * 100
-                cumulative_ev = np.cumsum(ev)
-                cumulative_ev[-1] = 100
-                pd.DataFrame({
-                    'Компонента': [f'ЕОФ-{i+1}' for i in range(len(ev))],
-                    'Объясненная дисперсия (%)': np.round(ev, 4),
-                    'Накопленная дисперсия (%)': np.round(cumulative_ev, 4),
-                }).to_excel(writer, sheet_name=region, index=False)
+            ev = pca.explained_variance_ratio_ * 100
+            cumulative_ev = np.cumsum(ev)
+            cumulative_ev[-1] = 100
+            pd.DataFrame({
+                'Компонента': [f'ЕОФ-{i+1}' for i in range(len(ev))],
+                'Объясненная дисперсия (%)': np.round(ev, 4),
+                'Накопленная дисперсия (%)': np.round(cumulative_ev, 4),
+            }).to_excel(writer, sheet_name=region, index=False)
 
-        print(f"   -> Успешно сохранен: {item['out_name']}")
+    print(f'   -> Успешно сохранен: {out_path.name}')
 
 
 # --- ОСНОВНАЯ ЛОГИКА ---
@@ -291,6 +255,7 @@ def main(*, inputs=None):
             'name': 'METEO_RU',
             'param': 'DTR',
             'file_name': validation_filename('METEO_RU', 'DTR'),
+            'variance_filename': 'Meteo_RU_DTR_EOF_Variance_All.xlsx',
             'title_ds': 'Метеостанции РФ',
             'title_param': 'DTR',
             'dir_name': 'meteo_ru'
@@ -299,6 +264,7 @@ def main(*, inputs=None):
             'name': 'METEO_RU',
             'param': 'Precip',
             'file_name': validation_filename('METEO_RU', 'Precip'),
+            'variance_filename': 'Meteo_RU_Precip_EOF_Variance_All.xlsx',
             'title_ds': 'Метеостанции РФ',
             'title_param': 'Осадки',
             'dir_name': 'meteo_ru'
@@ -307,6 +273,7 @@ def main(*, inputs=None):
             'name': 'CRU_CEDA',
             'param': 'DTR',
             'file_name': validation_filename('CRU_CEDA', 'DTR'),
+            'variance_filename': 'CRU_CEDA_DTR_EOF_Variance_All.xlsx',
             'title_ds': 'CRU CEDA',
             'title_param': 'DTR',
             'dir_name': 'cru_ceda'
@@ -315,6 +282,7 @@ def main(*, inputs=None):
             'name': 'CRU_CEDA',
             'param': 'Precip',
             'file_name': validation_filename('CRU_CEDA', 'Precip'),
+            'variance_filename': 'CRU_CEDA_Precip_EOF_Variance_All.xlsx',
             'title_ds': 'CRU CEDA',
             'title_param': 'Осадки',
             'dir_name': 'cru_ceda'
@@ -447,12 +415,13 @@ def main(*, inputs=None):
                 png_path = png_dir / f"{file_name_base}.png"
                 tiff_path = tiff_dir / f"{file_name_base}.tif"
                 
-                plt.savefig(png_path, dpi=200)
-                plt.savefig(tiff_path, dpi=300, format='tiff', pil_kwargs={'compression': 'tiff_lzw'})
+                save_map_images(fig, png_path, tiff_path)
                 plt.close()
                 saved_maps += 1
                 
             print(f"        {s_info['name_ru']}. Сохранено карт: {saved_maps}")
+
+        export_all_components_variance(df, EOF_DIR / item['variance_filename'])
 
     # Шаг 3. Сохранение отчета по дисперсии
     print("\n3. Сохранение отчета по дисперсии...")
@@ -484,10 +453,7 @@ def main(*, inputs=None):
     # Шаг 4. Расчет и экспорт исторических временных серий ЕОФ
     export_historical_eof_series(inputs=inputs)
     
-    # Шаг 5. Расчет и экспорт полной таблицы объясненной дисперсии (все компоненты)
-    export_all_components_variance()
-    
-    # Шаг 6. Очистка пустых папок
+    # Шаг 5. Очистка пустых папок
     cleanup_empty_folders()
     
     print(f"\n>>> РАБОТА ЗАВЕРШЕНА! Все результаты ЕОФ-анализа находятся в: {EOF_DIR} <<<")

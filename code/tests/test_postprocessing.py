@@ -140,9 +140,14 @@ if hidden:
                            VALIDATION_START_YEAR=2017, VALIDATION_END_YEAR=2020),
             patch.object(eof, 'export_historical_eof_series'),
             patch.object(eof.plt, 'savefig'),
+            patch.object(eof, 'read_validation_csv', wraps=eof.read_validation_csv) as read_csv,
         ):
             eof.main()
 
+        self.assertEqual([call.args[0].name for call in read_csv.call_args_list], [
+            validation_filename('METEO_RU', 'DTR'),
+            validation_filename('METEO_RU', 'Precip'),
+        ])
         self.assertIn('Нет наблюдений для календарных месяцев: 2', self.log.getvalue())
         self.assertIn('Недостаточно данных для 3 компонент', self.log.getvalue())
         summary = (eof_dir / 'variance_summary.txt').read_text(encoding='utf-8')
