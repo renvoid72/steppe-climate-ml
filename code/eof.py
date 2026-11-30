@@ -78,8 +78,10 @@ def cleanup_empty_folders():
 
 # --- ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ ДЛЯ ИСТОРИЧЕСКОГО АНАЛИЗА ---
 
-def load_meteo_ru_monthly():
+def load_meteo_ru_monthly(*, inputs=None):
     """Загружает и агрегирует данные метеостанций РФ из all_steppe_data.txt."""
+    if inputs is not None:
+        return with_monthly_dates(inputs.raw('METEO_RU')[0])
     meteo_file, coords_file = meteo_input_files(PROJECT_DIR)
     if not meteo_file.exists() or not coords_file.exists():
         raise FileNotFoundError("Файлы данных METEO_RU не найдены в папке 'meteo_ru'.")
@@ -87,8 +89,10 @@ def load_meteo_ru_monthly():
     return with_monthly_dates(load_monthly_meteo(meteo_file, coords_file))
 
 
-def load_cru_ceda_monthly():
+def load_cru_ceda_monthly(*, inputs=None):
     """Загружает готовые сеточные данные CRU CEDA."""
+    if inputs is not None:
+        return with_monthly_dates(inputs.raw('CRU_CEDA')[0])
     cru_file = cru_csv_path(PROJECT_DIR)
     if not cru_file.exists():
         raise FileNotFoundError(f"Файл CRU TS {CRU_VERSION} не найден: {cru_file}. Запустите code/modules/prepare_cru.py.")
@@ -169,7 +173,7 @@ def calculate_regional_pcs(df_monthly, param, lon_min=None, lon_max=None, start_
     return pcs
 
 
-def export_historical_eof_series():
+def export_historical_eof_series(*, inputs=None):
     """Экспортирует исторические ряды компонент по регионам в Excel."""
     print("\n4. Расчет и экспорт исторических временных серий ЕОФ (PC)...")
     datasets = (
@@ -179,7 +183,7 @@ def export_historical_eof_series():
     for dataset, load_monthly, start_year, end_year in datasets:
         print(f'   Обработка {dataset} ({start_year}-{end_year} гг.)...')
         try:
-            monthly = load_monthly()
+            monthly = load_monthly(inputs=inputs)
         except (OSError, ValueError) as error:
             print(f'   ! Ошибка при чтении {dataset}: {error}')
             continue
@@ -272,7 +276,7 @@ def export_all_components_variance():
 
 # --- ОСНОВНАЯ ЛОГИКА ---
 
-def main():
+def main(*, inputs=None):
     print(">>> СТАРТ ОБНОВЛЕННОГО МОДУЛЯ ЕОФ (PCA) С СЕЗОНАМИ И ЭКСПОРТОМ <<<\n")
     
     # Шаг 1. Создание папок
@@ -478,7 +482,7 @@ def main():
     print(f"   -> Отчет успешно сохранен в: {variance_summary_path.name}")
 
     # Шаг 4. Расчет и экспорт исторических временных серий ЕОФ
-    export_historical_eof_series()
+    export_historical_eof_series(inputs=inputs)
     
     # Шаг 5. Расчет и экспорт полной таблицы объясненной дисперсии (все компоненты)
     export_all_components_variance()

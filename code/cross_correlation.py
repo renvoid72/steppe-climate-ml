@@ -130,14 +130,16 @@ class CrossCorrelationAnalyzer(BaseVisualizer):
         super().__init__(base_dir, results_dir, "cross_correlation_analysis")
         print(f"   -> Рабочая папка анализа: {self.work_dir}")
 
-    def load_and_merge_data(self):
+    def load_and_merge_data(self, *, inputs=None):
         """Сопоставляет METEO_RU с наблюдениями и прогнозами CRU по станции и месяцу."""
         print(f"\n2. Сопоставление месячных рядов за {VALIDATION_PERIOD} гг...")
-        meteo = load_monthly_meteo(*meteo_input_files(self.base_dir))
+        meteo = (load_monthly_meteo(*meteo_input_files(self.base_dir)) if inputs is None
+                 else inputs.raw('METEO_RU')[0])
         meteo = validation_months(with_monthly_dates(meteo))
         cru_path = cru_csv_path(self.base_dir)
-        if cru_path.is_file():
-            cru = validation_months(with_monthly_dates(load_monthly_cru(cru_path)))
+        if inputs is not None or cru_path.is_file():
+            cru_monthly = load_monthly_cru(cru_path) if inputs is None else inputs.raw('CRU_CEDA')[0]
+            cru = validation_months(with_monthly_dates(cru_monthly))
         else:
             print(f"   Фактические ряды CRU недоступны: {cru_path}. Запустите code/modules/prepare_cru.py.")
             cru = meteo.iloc[:0]
@@ -342,7 +344,7 @@ class CrossCorrelationAnalyzer(BaseVisualizer):
                         print(f"   ! Не удалось удалить папку {folder_path.name}: {e}")
 
 
-def main():
+def main(*, inputs=None):
     print(">>> СТАРТ РАБОТЫ КРОСС-КОРРЕЛЯЦИОННОГО МОДУЛЯ <<<\n")
     
     try:
@@ -350,7 +352,7 @@ def main():
         analyzer = CrossCorrelationAnalyzer(PROJECT_DIR, RESULTS_DIR)
         
         # Шаг 1. Загрузка и объединение данных
-        observation_pairs, forecast_pairs = analyzer.load_and_merge_data()
+        observation_pairs, forecast_pairs = analyzer.load_and_merge_data(inputs=inputs)
         
         # Шаг 2. Расчет корреляций и построение графиков/карт
         analyzer.run_analysis(observation_pairs, forecast_pairs)

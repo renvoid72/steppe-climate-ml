@@ -7,7 +7,7 @@ from io import BytesIO, StringIO, TextIOWrapper
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import numpy as np
 import pandas as pd
@@ -306,7 +306,7 @@ class ForecastHistoryTest(unittest.TestCase):
         after = prepare_annual_features(changed, 2025).loc[lambda rows: rows['Date'].dt.year == 2024]
         pd.testing.assert_frame_equal(before, after, check_exact=True)
 
-        def predict(train, test, model_name, target_var, dataset_name, *, y_train, mode, timings):
+        def predict(train, test, model_name, target_var, dataset_name, *, y_train, mode, timings, prepared):
             self.assertEqual(mode, ANNUAL_FORECAST_MODE)
             self.assertIsNotNone(timings)
             year = test['Date'].dt.year.unique().item()
@@ -449,6 +449,49 @@ class ForecastCacheFreshnessTest(unittest.TestCase):
         for path in (updated_meteo.standard, updated_meteo.annual):
             self.assertTrue(pd.read_csv(path)['Latitude'].eq(46.0).all())
 
+    def test_shared_input_preserves_full_history_and_detects_changes_mid_run(self):
+        historical = self.monthly.iloc[:1].assign(Year=1901)
+        pd.concat([historical, self.monthly]).to_csv(self.cru, index=False)
+        inputs = forecast_engine.MonthlyInputs(self.base)
+        raw, source = inputs.raw('CRU_CEDA')
+        forecast, forecast_source = inputs.forecast_snapshot('CRU_CEDA')
+        self.assertEqual(raw['Year'].min(), 1901)
+        self.assertEqual(forecast['Year'].min(), 2019)
+        self.assertIs(source, forecast_source)
+        self.assertIs(raw, inputs.raw('CRU_CEDA')[0])
+        self.assertIs(forecast, inputs.forecast_snapshot('CRU_CEDA')[0])
+
+        self.monthly.to_csv(self.cru, index=False)
+        with self.assertRaisesRegex(ValueError, 'изменились во время расчёта'):
+            inputs.forecast_snapshot('CRU_CEDA')
+        fresh = forecast_engine.MonthlyInputs(self.base)
+        self.assertNotEqual(fresh.raw('CRU_CEDA')[1]['files_sha256'], source['files_sha256'])
+
+    def test_scales_once_for_all_models_in_monthly_and_annual_releases(self):
+        standard = StandardForecaster(self.base, self.base)
+        annual = LongTermValidator(self.base, self.base)
+        for engine, args, kwargs in (
+            (standard, (2024, 'CRU_CEDA'), {'target_month': 1}),
+            (annual, (2024, 'CRU_CEDA'), {'end_year': 2024}),
+        ):
+            for target in ('DTR', 'Precip'):
+                engine.model_parameters('K-Neighbors', target, 'CRU_CEDA')['n_neighbors'] = 1
+                engine.model_parameters('Random Forest', target, 'CRU_CEDA')['n_estimators'] = 2
+                engine.model_parameters('MLP Neural Network', target, 'CRU_CEDA')['max_iter'] = 2
+
+            with (
+                patch.object(forecast_engine, 'prepare_regression_inputs',
+                             wraps=forecast_engine.prepare_regression_inputs) as prepare,
+                patch.object(engine, '_fit_predict_model', wraps=engine._fit_predict_model) as fit,
+            ):
+                engine.run(*args, **kwargs)
+            self.assertEqual(prepare.call_count, 2)
+            self.assertEqual(fit.call_count, 6)
+            for first, second, third in zip(fit.call_args_list[::3], fit.call_args_list[1::3], fit.call_args_list[2::3]):
+                shared = first.kwargs['prepared']
+                self.assertIs(shared, second.kwargs['prepared'])
+                self.assertIs(shared, third.kwargs['prepared'])
+
     def test_recalculates_after_code_change_or_when_forced(self):
         source = self.base / 'monthly_features.py'
         source.write_text('LAG = 1\n', encoding='utf-8')
@@ -536,6 +579,7 @@ class ForecastCacheFreshnessTest(unittest.TestCase):
             patch.object(main, 'RESULTS_DIR', self.base),
             patch.object(main.tuning_lab, 'main') as tune,
             patch.object(main, 'run_additional_stages') as stages,
+            patch.object(forecast_engine, '_read_monthly_inputs', wraps=forecast_engine._read_monthly_inputs) as read_monthly,
             patch.object(main, 'VALIDATION_START_YEAR', 2022),
             patch.object(main, 'VALIDATION_END_YEAR', 2024),
             patch.object(main, 'StandardForecaster', return_value=standard),
@@ -549,8 +593,13 @@ class ForecastCacheFreshnessTest(unittest.TestCase):
             output.seek(0)
             (self.base / main.MODEL_PARAMS_FILENAME).touch()
             main.main(['--force'])
-            stages.assert_called_with(force=True)
-            tune.assert_called_once_with([])
+            stages.assert_called_with(force=True, inputs=ANY)
+            tune.assert_called_once_with([], inputs=ANY)
+            self.assertIsNot(tune.call_args.kwargs['inputs'], stages.call_args.kwargs['inputs'])
+            self.assertEqual(
+                [call.args[1] for call in read_monthly.call_args_list],
+                ['METEO_RU', 'CRU_CEDA', 'METEO_RU', 'CRU_CEDA'],
+            )
 
         log = output.getvalue()
         self.assertEqual(log.count('задан --force'), 12)
