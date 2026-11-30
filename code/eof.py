@@ -22,13 +22,12 @@ from sklearn.decomposition import PCA
 from sklearn.preprocessing import StandardScaler
 
 from modules.cru_loader import load_monthly_cru
-from modules.forecast_engine import read_validation_csv
 from modules.meteo_loader import load_monthly_meteo, meteo_input_files
 from modules.monthly_features import with_monthly_dates
 from modules.project_settings import (
-    ANALYSIS_YEAR, CRU_VERSION, VALIDATION_END_YEAR, VALIDATION_PERIOD, VALIDATION_START_YEAR,
-    cru_csv_path, results_dir, validation_filename,
+    ANALYSIS_YEAR, CRU_VERSION, VALIDATION_END_YEAR, cru_csv_path, results_dir,
 )
+from modules.validation_results import ValidationResults, standalone_validation
 
 # --- КОНСТАНТЫ ПУТЕЙ ---
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -197,13 +196,13 @@ def export_historical_eof_series(*, inputs=None):
         print(f'   -> Файл успешно сохранен: {path.name}')
 
 
-def export_all_components_variance(df, out_path):
+def export_all_components_variance(df, out_path, period):
     """Экспортирует объяснённую дисперсию всех компонент по регионам."""
     print(f'   Расчет полной таблицы объясненной дисперсии: {out_path.name}...')
     with pd.ExcelWriter(out_path, engine='openpyxl') as writer:
         for region, lon_min, lon_max in EOF_REGIONS:
             matrix = eof_calendar_matrix(
-                regional_rows(df, lon_min, lon_max), 'Fact', VALIDATION_START_YEAR, VALIDATION_END_YEAR,
+                regional_rows(df, lon_min, lon_max), 'Fact', *period,
             )
             try:
                 _, pca, _ = fit_eof(matrix)
@@ -226,7 +225,7 @@ def export_all_components_variance(df, out_path):
 
 # --- ОСНОВНАЯ ЛОГИКА ---
 
-def main(*, inputs=None, geography=None):
+def main(*, inputs=None, geography=None, validation=None):
     print(">>> СТАРТ ОБНОВЛЕННОГО МОДУЛЯ ЕОФ (PCA) С СЕЗОНАМИ И ЭКСПОРТОМ <<<\n")
     
     # Шаг 1. Создание папок
@@ -234,13 +233,14 @@ def main(*, inputs=None, geography=None):
     
     if HAS_VISUALIZER and geography is None:
         geography = MapGeography(PROJECT_DIR)
+    if validation is None:
+        validation = ValidationResults(RESULTS_DIR)
 
     # Конфигурация для расчётов ЕОФ по сезонам
     datasets_config = [
         {
             'name': 'METEO_RU',
             'param': 'DTR',
-            'file_name': validation_filename('METEO_RU', 'DTR'),
             'variance_filename': 'Meteo_RU_DTR_EOF_Variance_All.xlsx',
             'title_ds': 'Метеостанции РФ',
             'title_param': 'DTR',
@@ -249,7 +249,6 @@ def main(*, inputs=None, geography=None):
         {
             'name': 'METEO_RU',
             'param': 'Precip',
-            'file_name': validation_filename('METEO_RU', 'Precip'),
             'variance_filename': 'Meteo_RU_Precip_EOF_Variance_All.xlsx',
             'title_ds': 'Метеостанции РФ',
             'title_param': 'Осадки',
@@ -258,7 +257,6 @@ def main(*, inputs=None, geography=None):
         {
             'name': 'CRU_CEDA',
             'param': 'DTR',
-            'file_name': validation_filename('CRU_CEDA', 'DTR'),
             'variance_filename': 'CRU_CEDA_DTR_EOF_Variance_All.xlsx',
             'title_ds': 'CRU CEDA',
             'title_param': 'DTR',
@@ -267,7 +265,6 @@ def main(*, inputs=None, geography=None):
         {
             'name': 'CRU_CEDA',
             'param': 'Precip',
-            'file_name': validation_filename('CRU_CEDA', 'Precip'),
             'variance_filename': 'CRU_CEDA_Precip_EOF_Variance_All.xlsx',
             'title_ds': 'CRU CEDA',
             'title_param': 'Осадки',
@@ -277,25 +274,27 @@ def main(*, inputs=None, geography=None):
 
     variance_results = []
 
-    print(f"\n2. Анализ ЕОФ по сезонам ({VALIDATION_PERIOD} гг.)...")
+    print("\n2. Анализ ЕОФ по сезонам...")
     for item in datasets_config:
-        csv_path = RESULTS_DIR / 'validation_results' / 'csv_data' / item['file_name']
-        if not csv_path.exists():
-            print(f"Ошибка: Файл не найден: {csv_path.name}. Пропуск.")
+        dataset = item['name']
+        period = validation.period(dataset)
+        if period is None:
+            print(f'   {dataset} | {item["param"]}: нет результата за запрошенный период валидации.')
             continue
-            
-        print(f"\n   Обработка {item['title_ds']} | {item['title_param']}...")
+        period_label = f'{period[0]}-{period[1]}'
+        csv_path = validation.path(dataset, item['param'])
+        print(f"\n   Обработка {item['title_ds']} | {item['title_param']} ({period_label} гг.)...")
         
         # 1. Загрузка данных
         try:
-            df = read_validation_csv(csv_path, item['name'])
-        except ValueError as error:
-            print(error)
+            df = validation.read(csv_path, dataset)
+        except (OSError, ValueError) as error:
+            print(f'   CSV {csv_path.name} пропущен: {error}')
             continue
         
         coords_df = df[['WMO', 'Latitude', 'Longitude']].drop_duplicates(subset=['WMO'])
         wmo_to_coords = coords_df.set_index('WMO')[['Latitude', 'Longitude']].to_dict('index')
-        matrix = eof_calendar_matrix(df, 'Fact', VALIDATION_START_YEAR, VALIDATION_END_YEAR)
+        matrix = eof_calendar_matrix(df, 'Fact', *period)
 
         # Определение сезонов
         seasons_def = {
@@ -324,6 +323,7 @@ def main(*, inputs=None, geography=None):
                 'season': s_info['name_ru'],
                 'ds': item['title_ds'],
                 'param': item['title_param'],
+                'period': period_label,
                 'ev1': explained_var[0],
                 'ev2': explained_var[1],
                 'ev3': explained_var[2]
@@ -336,7 +336,7 @@ def main(*, inputs=None, geography=None):
             plt.plot(pcs.index, pcs['PC-3'], label=f'PC-3 ({explained_var[2]:.2f}%)', color='#d62728', linewidth=1.5, marker='^', markersize=3)
             plt.axhline(0, color='black', linestyle='--', linewidth=0.8, alpha=0.7)
             
-            plt.title(f"Временной ход глав. компонент (PCs) | Сезон: {s_info['name_ru']}\n{item['title_ds']} | {item['title_param']} ({VALIDATION_PERIOD} гг.)", fontsize=12, fontweight='bold')
+            plt.title(f"Временной ход глав. компонент (PCs) | Сезон: {s_info['name_ru']}\n{item['title_ds']} | {item['title_param']} ({period_label} гг.)", fontsize=12, fontweight='bold')
             plt.xlabel("Годы", fontsize=10)
             plt.ylabel("Амплитуда", fontsize=10)
             plt.legend(loc='upper right', fontsize=10)
@@ -389,7 +389,7 @@ def main(*, inputs=None, geography=None):
                 cbar = plt.colorbar(im, ax=ax, fraction=0.015, pad=0.02, shrink=0.7)
                 cbar.set_label("Нагрузка ЕОФ (безразм.)", fontsize=10)
                 
-                title = f"Пространственная мода ЕОФ-{eof_num} | Сезон: {s_info['name_ru']} | {item['title_ds']} | {item['title_param']}\nДоля объясненной дисперсии: {explained_var[m]:.2f}%"
+                title = f"Пространственная мода ЕОФ-{eof_num} | Сезон: {s_info['name_ru']} | {item['title_ds']} | {item['title_param']} ({period_label} гг.)\nДоля объясненной дисперсии: {explained_var[m]:.2f}%"
                 ax.set_title(title, fontsize=12, fontweight='bold', pad=10)
                 ax.set_ylabel("Широта", fontsize=10)
                 
@@ -407,14 +407,17 @@ def main(*, inputs=None, geography=None):
                 
             print(f"        {s_info['name_ru']}. Сохранено карт: {saved_maps}")
 
-        export_all_components_variance(df, EOF_DIR / item['variance_filename'])
+        variance_path = EOF_DIR / item['variance_filename']
+        if period[1] != validation.end_year:
+            variance_path = variance_path.with_stem(f'{variance_path.stem}_{period_label}')
+        export_all_components_variance(df, variance_path, period)
 
     # Шаг 3. Сохранение отчета по дисперсии
     print("\n3. Сохранение отчета по дисперсии...")
     variance_summary_path = EOF_DIR / "variance_summary.txt"
     with open(variance_summary_path, 'w', encoding='utf-8') as f:
         f.write("========================================================================\n")
-        f.write(f"ДОЛИ ОБЪЯСНЕННОЙ ДИСПЕРСИИ ДЛЯ ПЕРВЫХ ТРЕХ МОД ЕОФ ПО СЕЗОНАМ ({VALIDATION_PERIOD} гг.)\n")
+        f.write("ДОЛИ ОБЪЯСНЕННОЙ ДИСПЕРСИИ ДЛЯ ПЕРВЫХ ТРЕХ МОД ЕОФ ПО СЕЗОНАМ\n")
         f.write("========================================================================\n\n")
         
         # Группируем по сезонам
@@ -426,7 +429,7 @@ def main(*, inputs=None, geography=None):
             
             s_res = [res for res in variance_results if res['season'] == s]
             for res in s_res:
-                f.write(f"  ДАТАСЕТ: {res['ds']} | ПОКАЗАТЕЛЬ: {res['param']}\n")
+                f.write(f"  ДАТАСЕТ: {res['ds']} | ПОКАЗАТЕЛЬ: {res['param']} | ПЕРИОД: {res['period']} гг.\n")
                 f.write(f"  " + "-" * 50 + "\n")
                 f.write(f"    ЕОФ-1: {res['ev1']:8.2f}%\n")
                 f.write(f"    ЕОФ-2: {res['ev2']:8.2f}%\n")
@@ -443,4 +446,4 @@ def main(*, inputs=None, geography=None):
 
 
 if __name__ == '__main__':
-    main()
+    main(validation=standalone_validation(RESULTS_DIR, 'Сезонный и исторический анализ EOF.'))

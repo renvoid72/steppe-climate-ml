@@ -55,10 +55,10 @@ class AnalyticsTest(unittest.TestCase):
                     records.append((pd.Timestamp(2020, month, 1), station, 45.0, longitude, actual, fact, model))
         source = pd.DataFrame(records, columns=['Date', 'WMO', 'Latitude', 'Longitude', 'Fact', 'Forecast', 'Model'])
         analytics.generate_excel_reports({
-            'meteo_precip': {'raw': source, 'var': 'Precip', 'dataset': 'METEO_RU'},
+            'meteo_precip': {'raw': source, 'var': 'Precip', 'dataset': 'METEO_RU', 'period': (1990, 2020)},
         })
 
-        path = self.output / f'Meteo_RU_Precip_{analytics.VALIDATION_PERIOD}.xlsx'
+        path = self.output / 'Meteo_RU_Precip_1990-2020.xlsx'
         with path.open('rb') as file:
             workbook = load_workbook(file, read_only=True, data_only=True)
             self.addCleanup(workbook.close)
@@ -84,8 +84,9 @@ class AnalyticsTest(unittest.TestCase):
 
     def test_atlas_saves_fact_and_available_model_only(self):
         rows = pd.DataFrame([
-            (pd.Timestamp(2020, 6, 1), 1, 52, 48, 0.0, 0.0, 'K-Neighbors'),
-            (pd.Timestamp(2020, 6, 1), 2, 53, 49, 5.0, 4.0, 'K-Neighbors'),
+            (pd.Timestamp(2019, 6, 1), 1, 52, 48, 0.0, 0.0, 'K-Neighbors'),
+            (pd.Timestamp(2019, 6, 1), 2, 53, 49, 5.0, 4.0, 'K-Neighbors'),
+            (pd.Timestamp(2020, 6, 1), 2, 53, 49, 50.0, 4.0, 'K-Neighbors'),
         ], columns=['Date', 'WMO', 'Latitude', 'Longitude', 'Fact', 'Forecast', 'Model'])
         pivoted = analytics.pivot_forecasts(rows)
         with (
@@ -95,12 +96,14 @@ class AnalyticsTest(unittest.TestCase):
         ):
             geography.return_value.world_map = None
             geography.return_value.clip_map.side_effect = lambda data, name: data
-            analytics.generate_map_atlas({'meteo': {'pivoted': pivoted, 'var': 'Precip', 'dataset': 'METEO_RU'}})
+            analytics.generate_map_atlas({
+                'meteo': {'pivoted': pivoted, 'var': 'Precip', 'dataset': 'METEO_RU', 'period': (1990, 2019)},
+            })
 
         self.assertEqual(plot.call_count, 2)
         self.assertEqual(save.call_count, 4)
         geography.assert_called_once_with(analytics.PROJECT_DIR)
         self.assertEqual([call.args[1] for call in geography.return_value.clip_map.call_args_list], [
-            'Метео_РФ_Осадки_Факт_Июнь_2020',
-            'Метео_РФ_Осадки_Ближайшие_Соседи_Июнь_2020',
+            'Метео_РФ_Осадки_Факт_Июнь_2019',
+            'Метео_РФ_Осадки_Ближайшие_Соседи_Июнь_2019',
         ])

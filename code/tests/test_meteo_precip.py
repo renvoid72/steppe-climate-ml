@@ -87,6 +87,9 @@ class MeteoPrecipitationTest(unittest.TestCase):
                               atlas, eof, correlations):
                     stage.assert_called_once()
                     self.assertIs(stage.call_args.kwargs['geography'], geography)
+                validation = scenario['ValidationVisualizer'].return_value.run.call_args.kwargs['validation']
+                for stage in (atlas, eof, correlations):
+                    self.assertIs(stage.call_args.kwargs['validation'], validation)
                 if prepared:
                     self.assertEqual(self.loader.final_meta['WMO'].tolist(), [1])
 

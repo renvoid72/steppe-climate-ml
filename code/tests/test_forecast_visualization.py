@@ -100,8 +100,8 @@ class ForecastMapTest(unittest.TestCase):
         )
         for visualize, pattern, period, other_period, date in cases:
             with self.subTest(visualize=visualize):
-                visualizer = visualize.__new__(visualize)
-                visualizer.csv_dir = output
+                visualizer = visualize(output, output / period)
+                visualizer.csv_dir.mkdir()
                 records = forecast.assign(Date=date)
                 if visualize is ValidationVisualizer:
                     records = records.assign(Forecast_Mode=ANNUAL_FORECAST_MODE)

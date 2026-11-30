@@ -13,6 +13,7 @@ from modules.model_parameters import MODEL_PARAMS_FILENAME
 from modules.project_settings import ANALYSIS_YEAR, VALIDATION_START_YEAR, VALIDATION_END_YEAR, results_dir
 from modules.visualizer import MapGeography, StandardForecastVisualizer, ValidationVisualizer
 from modules.prepare_cru import ensure_cru_csv
+from modules.validation_results import ValidationResults
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 RESULTS_DIR = results_dir(PROJECT_DIR)
@@ -61,6 +62,10 @@ def main(argv=None):
         dataset: validator.run(VALIDATION_START_YEAR, dataset, VALIDATION_END_YEAR, force=args.force, inputs=inputs)
         for dataset in datasets
     }
+    validation = ValidationResults(
+        RESULTS_DIR, start_year=VALIDATION_START_YEAR, end_year=VALIDATION_END_YEAR,
+        end_year_by_dataset=validation_end_years,
+    )
     
     # 3. ВИЗУАЛИЗАЦИЯ
     print("\n" + "="*60)
@@ -75,13 +80,15 @@ def main(argv=None):
     
     # Viz Validation
     viz_val = ValidationVisualizer(base_dir=PROJECT_DIR, results_dir=RESULTS_DIR, geography=geography)
-    viz_val.run(end_year_by_dataset=validation_end_years)
+    viz_val.run(validation=validation)
 
-    run_additional_stages(force=args.force, inputs=inputs, build_station_map=meteo_ready, geography=geography)
+    run_additional_stages(
+        force=args.force, inputs=inputs, build_station_map=meteo_ready, geography=geography, validation=validation,
+    )
 
     print(f"\n>>> ГОТОВО! Все результаты в папке: {RESULTS_DIR} <<<")
 
-def run_additional_stages(*, force, inputs, build_station_map, geography):
+def run_additional_stages(*, force, inputs, build_station_map, geography, validation):
     import analytics
     import cross_correlation
     import eof
@@ -89,12 +96,12 @@ def run_additional_stages(*, force, inputs, build_station_map, geography):
     import lstm
 
     lstm.main(force=force, inputs=inputs)
-    forecast_report.main(inputs=inputs)
+    forecast_report.main(inputs=inputs, validation=validation)
     if build_station_map:
         SteppeClimateLoader(PROJECT_DIR).render_saved_station_map()
-    analytics.main(inputs=inputs, geography=geography)
-    eof.main(inputs=inputs, geography=geography)
-    cross_correlation.main(inputs=inputs, geography=geography)
+    analytics.main(inputs=inputs, geography=geography, validation=validation)
+    eof.main(inputs=inputs, geography=geography, validation=validation)
+    cross_correlation.main(inputs=inputs, geography=geography, validation=validation)
 
 
 if __name__ == "__main__":

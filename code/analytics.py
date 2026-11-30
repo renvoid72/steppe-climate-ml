@@ -17,7 +17,7 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
-from modules.forecast_engine import prepare_monthly_forecast_data, read_validation_csv
+from modules.forecast_engine import prepare_monthly_forecast_data
 from modules.forecast_metrics import (
     calculate_climatology_comparison, format_forecast_metrics, regional_forecast_summary, station_month_climatology,
 )
@@ -25,9 +25,9 @@ from modules.annual_forecast import FORECAST_MONTHS
 from modules.cru_loader import load_monthly_cru
 from modules.meteo_loader import load_monthly_meteo, meteo_input_files
 from modules.project_settings import (
-    ANALYSIS_YEAR, CRU_VERSION, VALIDATION_START_YEAR, VALIDATION_END_YEAR, VALIDATION_PERIOD,
-    cru_csv_path, results_dir, validation_filename,
+    ANALYSIS_YEAR, CRU_VERSION, cru_csv_path, results_dir,
 )
+from modules.validation_results import ValidationResults, standalone_validation
 
 # --- КОНСТАНТЫ ПУТЕЙ ---
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -142,7 +142,7 @@ def aggregate_annual_forecasts(monthly, group_columns, target_var):
 
 def generate_excel_reports(dataset_info):
     """Генерирует Excel-отчеты с 5 листами и 2 таблицами бок о бок."""
-    print(f"3. Генерация Excel-отчетов ({VALIDATION_PERIOD} гг.)...")
+    print("3. Генерация Excel-отчетов по валидации...")
     
     regions_config = [
         ('Вся зона степей', None),
@@ -162,7 +162,8 @@ def generate_excel_reports(dataset_info):
         var = info['var']
         dataset = info['dataset']
         
-        file_name = f"{'Meteo_RU' if dataset == 'METEO_RU' else 'CRU_CEDA'}_{var}_{VALIDATION_PERIOD}.xlsx"
+        start_year, end_year = info['period']
+        file_name = f"{'Meteo_RU' if dataset == 'METEO_RU' else 'CRU_CEDA'}_{var}_{start_year}-{end_year}.xlsx"
         output_path = ANALYTICS_DIR / file_name
         
         print(f"   Формирование отчета: {file_name}...")
@@ -277,28 +278,29 @@ def generate_fact_only_excel_reports(fact_datasets):
 
 
 def calculate_and_save_metrics(raw_datasets, fact_datasets):
-    """Рассчитывает метрики за общий период валидации и сохраняет их в metrics_summary.txt."""
-    print(f"4. Расчет общих метрик точности моделей ({VALIDATION_PERIOD} гг.)...")
+    """Рассчитывает метрики по периодам валидации и сохраняет их в metrics_summary.txt."""
+    print("4. Расчет общих метрик точности моделей...")
     output_path = ANALYTICS_DIR / "metrics_summary.txt"
-    years = range(VALIDATION_START_YEAR, VALIDATION_END_YEAR + 1)
-    climatologies = {
-        dataset: station_month_climatology(prepare_monthly_forecast_data(monthly, dataset), years)
-        for dataset, monthly in fact_datasets.items()
-        if not monthly.empty
-    }
+    climatologies = {}
 
     with open(output_path, 'w', encoding='utf-8') as f:
         f.write("========================================================================\n")
-        f.write(f"МЕТРИКИ ПРЯМОГО ПРОГНОЗА НА 12 МЕСЯЦЕВ ({VALIDATION_PERIOD} гг., ежегодное переобучение)\n")
+        f.write("МЕТРИКИ ПРЯМОГО ПРОГНОЗА НА 12 МЕСЯЦЕВ (ежегодное переобучение)\n")
         f.write("========================================================================\n\n")
 
         for info in raw_datasets.values():
             df_raw = info['raw']
             var = info['var']
             dataset = info['dataset']
-            climatology = climatologies.get(dataset)
+            start_year, end_year = info['period']
+            if dataset not in climatologies:
+                monthly = fact_datasets.get(dataset)
+                climatologies[dataset] = None if monthly is None or monthly.empty else station_month_climatology(
+                    prepare_monthly_forecast_data(monthly, dataset), range(start_year, end_year + 1),
+                )
+            climatology = climatologies[dataset]
             
-            f.write(f"ДАТАСЕТ: {dataset} | ПОКАЗАТЕЛЬ: {var}\n")
+            f.write(f"ДАТАСЕТ: {dataset} | ПОКАЗАТЕЛЬ: {var} | ПЕРИОД: {start_year}-{end_year} гг.\n")
             f.write("-" * 60 + "\n")
             if climatology is None:
                 f.write("Для сравнения с климатологией нужны исходные месячные ряды.\n")
@@ -316,7 +318,7 @@ def calculate_and_save_metrics(raw_datasets, fact_datasets):
 
 def generate_map_atlas(dataset_info, *, geography=None):
     """Генерирует атлас за последний год долгосрочной валидации."""
-    print(f"5. Запуск генерации атласа карт за {VALIDATION_END_YEAR} год...")
+    print("5. Запуск генерации атласа карт...")
     
     if not HAS_VISUALIZER:
         print("ОШИБКА: Визуализатор не найден. Пропуск карт.")
@@ -328,11 +330,12 @@ def generate_map_atlas(dataset_info, *, geography=None):
 
     total_maps = 0
 
-    for key, info in dataset_info.items():
+    for info in dataset_info.values():
         pivoted_df = info['pivoted']
         pivoted_df = pivoted_df.loc[np.isfinite(pivoted_df[['Latitude', 'Longitude']]).all(axis=1)]
         var = info['var']
         dataset = info['dataset']
+        end_year = info['period'][1]
         
         # Папки выхода для конкретного датасета и показателя
         dataset_folder = "meteo_ru" if dataset == 'METEO_RU' else "cru_ceda"
@@ -344,9 +347,9 @@ def generate_map_atlas(dataset_info, *, geography=None):
         var_label = 'Суточная амплитуда температуры, °C' if var == 'DTR' else 'Количество осадков, мм'
         ru_var_title = RU_VARS[var]
 
-        df_target_year = pivoted_df[pivoted_df['Year'] == VALIDATION_END_YEAR].copy()
+        df_target_year = pivoted_df[pivoted_df['Year'] == end_year].copy()
         if df_target_year.empty:
-            print(f"   ВНИМАНИЕ: Нет данных за {VALIDATION_END_YEAR} год для {dataset}_{var}!")
+            print(f"   ВНИМАНИЕ: Нет данных за {end_year} год для {dataset}_{var}!")
             continue
 
         # Определяем границы сетки по координатам всех станций этого датасета
@@ -363,11 +366,11 @@ def generate_map_atlas(dataset_info, *, geography=None):
                 # Годовая агрегация для каждой станции
                 df_slice = aggregate_annual_forecasts(df_target_year, ['WMO', 'Latitude', 'Longitude'], var)
                 slice_name = "Год"
-                title_time = f"Годовой срез {VALIDATION_END_YEAR} г."
+                title_time = f"Годовой срез {end_year} г."
             else:
                 df_slice = df_target_year[df_target_year['Month'] == month_idx].copy()
                 slice_name = RU_MONTHS[month_idx]
-                title_time = f"{slice_name} {VALIDATION_END_YEAR} г."
+                title_time = f"{slice_name} {end_year} г."
 
             if df_slice.empty:
                 continue
@@ -385,7 +388,7 @@ def generate_map_atlas(dataset_info, *, geography=None):
                 da = interpolate_map(points, vals, grid_lat, grid_lon)
                 if var == 'Precip':
                     da = da.clip(min=0)
-                filename = f'{ru_dataset_name}_{ru_var_title}_{RU_MODELS_FILE[m]}_{slice_name}_{VALIDATION_END_YEAR}'
+                filename = f'{ru_dataset_name}_{ru_var_title}_{RU_MODELS_FILE[m]}_{slice_name}_{end_year}'
                 da = geography.clip_map(da, filename)
                 if da is not None:
                     maps[m] = (filename, da, vals)
@@ -445,7 +448,7 @@ def generate_map_atlas(dataset_info, *, geography=None):
     print(f"\n   -> Атлас сгенерирован! Создано {total_maps} карт в форматах PNG и TIFF.")
 
 
-def main(*, inputs=None, geography=None):
+def main(*, inputs=None, geography=None, validation=None):
     print(">>> СТАРТ РАБОТЫ АНАЛИТИЧЕСКОГО МОДУЛЯ <<<\n")
     
     # Шаг 1. Папки
@@ -453,50 +456,28 @@ def main(*, inputs=None, geography=None):
     
     # Шаг 2. Загрузка исходных CSV
     print("\n2. Загрузка исходных данных долгосрочной валидации...")
-    csv_configs = {
-        'meteo_dtr': {
-            'path': RESULTS_DIR / 'validation_results' / 'csv_data' / validation_filename('METEO_RU', 'DTR'),
-            'dataset': 'METEO_RU',
-            'var': 'DTR'
-        },
-        'meteo_precip': {
-            'path': RESULTS_DIR / 'validation_results' / 'csv_data' / validation_filename('METEO_RU', 'Precip'),
-            'dataset': 'METEO_RU',
-            'var': 'Precip'
-        },
-        'cru_dtr': {
-            'path': RESULTS_DIR / 'validation_results' / 'csv_data' / validation_filename('CRU_CEDA', 'DTR'),
-            'dataset': 'CRU_CEDA',
-            'var': 'DTR'
-        },
-        'cru_precip': {
-            'path': RESULTS_DIR / 'validation_results' / 'csv_data' / validation_filename('CRU_CEDA', 'Precip'),
-            'dataset': 'CRU_CEDA',
-            'var': 'Precip'
-        }
-    }
-    
+    if validation is None:
+        validation = ValidationResults(RESULTS_DIR)
     dataset_info = {}
-    for key, config in csv_configs.items():
-        if not config['path'].exists():
-            print(f"ОШИБКА: Файл валидации не найден: {config['path']}")
-            print("Сначала запустите основной расчет main.py!")
-            return
-        
-        print(f"   Загрузка {config['path'].name}...")
-        try:
-            df_raw = read_validation_csv(config['path'], config['dataset'])
-        except ValueError as error:
-            print(error)
-            return
-        df_pivoted = pivot_forecasts(df_raw)
-        
-        dataset_info[key] = {
-            'raw': df_raw,
-            'pivoted': df_pivoted,
-            'dataset': config['dataset'],
-            'var': config['var']
-        }
+    for dataset in ('METEO_RU', 'CRU_CEDA'):
+        period = validation.period(dataset)
+        if period is None:
+            print(f'   {dataset}: нет результата за запрошенный период валидации.')
+            continue
+        for var in RU_VARS:
+            path = validation.path(dataset, var)
+            try:
+                print(f'   Загрузка {path.name}...')
+                df_raw = validation.read(path, dataset)
+                dates = pd.to_datetime(df_raw['Date'])
+                df_raw = df_raw.assign(Date=dates).loc[dates.dt.year.between(*period)]
+                df_pivoted = pivot_forecasts(df_raw)
+            except (OSError, KeyError, ValueError) as error:
+                print(f'   CSV {path.name} пропущен: {error}')
+                continue
+            dataset_info[dataset, var] = {
+                'raw': df_raw, 'pivoted': df_pivoted, 'dataset': dataset, 'var': var, 'period': period,
+            }
     
     # Шаг 3. Отчеты Excel за общий период валидации
     print()
@@ -508,16 +489,14 @@ def main(*, inputs=None, geography=None):
     if fact_datasets:
         generate_fact_only_excel_reports(fact_datasets)
     
-    # Шаг 4. Метрики в txt
-    print()
-    calculate_and_save_metrics(dataset_info, fact_datasets)
-    
-    # Шаг 5. Атлас карт
-    print()
-    generate_map_atlas(dataset_info, geography=geography)
+    if dataset_info:
+        print()
+        calculate_and_save_metrics(dataset_info, fact_datasets)
+        print()
+        generate_map_atlas(dataset_info, geography=geography)
     
     print(f"\n>>> РАБОТА ЗАВЕРШЕНА! Отчеты и атлас находятся в: {ANALYTICS_DIR} <<<")
 
 
 if __name__ == "__main__":
-    main()
+    main(validation=standalone_validation(RESULTS_DIR, 'Таблицы, метрики и атлас валидации.'))
