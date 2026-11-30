@@ -593,7 +593,7 @@ class ForecastCacheFreshnessTest(unittest.TestCase):
             output.seek(0)
             (self.base / main.MODEL_PARAMS_FILENAME).touch()
             main.main(['--force'])
-            stages.assert_called_with(force=True, inputs=ANY, build_station_map=True, geography=ANY)
+            stages.assert_called_with(force=True, inputs=ANY, build_station_map=True, geography=ANY, validation=ANY)
             tune.assert_called_once_with([], inputs=ANY)
             self.assertIsNot(tune.call_args.kwargs['inputs'], stages.call_args.kwargs['inputs'])
             self.assertEqual(
@@ -604,10 +604,13 @@ class ForecastCacheFreshnessTest(unittest.TestCase):
         log = output.getvalue()
         self.assertEqual(log.count('задан --force'), 12)
         self.assertNotIn('[SKIP]', log)
-        visualizer.return_value.run.assert_called_with(end_year_by_dataset={'METEO_RU': 2024, 'CRU_CEDA': 2023})
+        validation = stages.call_args.kwargs['validation']
+        self.assertEqual(validation.period('METEO_RU'), (2022, 2024))
+        self.assertEqual(validation.period('CRU_CEDA'), (2022, 2023))
+        visualizer.return_value.run.assert_called_with(validation=validation)
 
         viz = ValidationVisualizer(self.base, self.base)
-        with patch('modules.visualizer.read_validation_csv', wraps=read_validation_csv) as read_csv:
+        with patch('modules.validation_results.read_validation_csv', wraps=read_validation_csv) as read_csv:
             with patch.object(viz, '_plot_full_graph'), patch.object(viz, '_save_map_netcdf_and_png'):
                 viz.run(start_year=2022, end_year_by_dataset={'METEO_RU': 2024, 'CRU_CEDA': 2023})
         self.assertTrue(any(call.args[0].name.endswith('2022-2023.csv') for call in read_csv.call_args_list))

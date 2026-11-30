@@ -17,16 +17,17 @@ import pandas as pd
 import cross_correlation as correlation
 import eof
 from modules.annual_forecast import ANNUAL_FORECAST_MODE
-from modules.forecast_engine import mark_prediction_source
+from modules.forecast_engine import mark_prediction_source, read_validation_csv
 from modules.project_settings import cru_csv_path, validation_filename
+from modules.validation_results import ValidationResults, standalone_validation
 
 
-def write_validation(root, dataset, variable, rows):
+def write_validation(root, dataset, variable, rows, *years):
     folder = root / 'validation_results' / 'csv_data'
     folder.mkdir(parents=True, exist_ok=True)
     rows = rows.assign(Target_Var=variable, Forecast_Mode=ANNUAL_FORECAST_MODE)
     mark_prediction_source(rows, dataset)
-    rows.to_csv(folder / validation_filename(dataset, variable), index=False)
+    rows.to_csv(folder / validation_filename(dataset, variable, *years), index=False)
 
 
 class SeasonalPostprocessingTest(unittest.TestCase):
@@ -35,6 +36,19 @@ class SeasonalPostprocessingTest(unittest.TestCase):
         self.output = self.root / 'output'
         self.log = StringIO()
         self.enterContext(redirect_stdout(self.log))
+
+    def test_validation_reuses_rows_and_rejects_replaced_csv(self):
+        rows = pd.DataFrame({'Date': ['2019-01-01'], 'Fact': [1.0]})
+        write_validation(self.output, 'METEO_RU', 'DTR', rows, 1990, 2019)
+        validation = standalone_validation(self.output, 'Аналитика', ['--meteo-end-year', '2019'])
+        path = validation.path('METEO_RU', 'DTR')
+        with patch('modules.validation_results.read_validation_csv', wraps=read_validation_csv) as read_csv:
+            first = validation.read(path, 'METEO_RU')
+            self.assertIs(validation.read(path, 'METEO_RU'), first)
+            read_csv.assert_called_once_with(path, 'METEO_RU')
+        path.write_text('замена исходного CSV', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'CSV изменился во время постобработки'):
+            validation.read(path, 'METEO_RU')
 
     def test_imports_preserve_external_warnings(self):
         script = """
@@ -125,6 +139,19 @@ if hidden:
         self.assertIn('Число пар: 1', forecasts_summary)
         self.assertIn('Число пар: 0', forecasts_summary)
 
+        validation = standalone_validation(self.output, 'Корреляции', ['--cru-end-year', '2019'])
+        selected = predictions.iloc[:2].assign(Date=['2019-06-01', '2019-07-01'])
+        write_validation(self.output, 'CRU_CEDA', 'Precip', selected, 1990, 2019)
+        analyzer.validation = validation
+        observations, forecasts = analyzer.load_and_merge_data()
+        self.assertEqual(len(observations['DTR']), 4)
+        self.assertEqual(forecasts['Precip']['Date'].tolist(), pd.to_datetime(selected['Date']).tolist())
+        with patch.object(analyzer, 'plot_scatter') as plot, patch.object(analyzer, 'plot_correlation_map'):
+            analyzer.run_analysis(observations, forecasts)
+        summary = (analyzer.work_dir / 'correlation_summary.txt').read_text(encoding='utf-8')
+        self.assertIn('Период прогнозов CRU: 1990-2019', summary)
+        self.assertTrue(any('1990-2019' in call.args[5] for call in plot.call_args_list))
+
     def test_eof_skips_missing_season_and_small_matrix_but_processes_other_slices(self):
         rng = np.random.default_rng(42)
         rows = pd.DataFrame([
@@ -133,21 +160,23 @@ if hidden:
             for wmo in range(4)
         ], columns=['Date', 'WMO', 'Latitude', 'Longitude', 'Fact'])
         rows = rows.assign(Model='K-Neighbors')
-        write_validation(self.output, 'METEO_RU', 'DTR', rows.loc[rows['Date'].dt.month != 2])
-        write_validation(self.output, 'METEO_RU', 'Precip', rows.loc[rows['WMO'] < 2])
+        selected = rows.loc[rows['Date'].dt.year.le(2019)]
+        write_validation(self.output, 'METEO_RU', 'DTR', selected.loc[selected['Date'].dt.month != 2], 2017, 2019)
+        write_validation(self.output, 'METEO_RU', 'DTR', rows, 2017, 2020)
+        write_validation(self.output, 'METEO_RU', 'Precip', selected.loc[selected['WMO'] < 2], 2017, 2019)
         eof_dir = self.output / 'eof'
+        validation = ValidationResults(self.output, start_year=2017, end_year_by_dataset={'METEO_RU': 2019})
         with (
-            patch.multiple(eof, RESULTS_DIR=self.output, EOF_DIR=eof_dir, HAS_VISUALIZER=False,
-                           VALIDATION_START_YEAR=2017, VALIDATION_END_YEAR=2020),
+            patch.multiple(eof, EOF_DIR=eof_dir, HAS_VISUALIZER=False),
             patch.object(eof, 'export_historical_eof_series'),
             patch.object(eof.plt, 'savefig'),
-            patch.object(eof, 'read_validation_csv', wraps=eof.read_validation_csv) as read_csv,
+            patch('modules.validation_results.read_validation_csv', wraps=read_validation_csv) as read_csv,
         ):
-            eof.main()
+            eof.main(validation=validation)
 
         self.assertEqual([call.args[0].name for call in read_csv.call_args_list], [
-            validation_filename('METEO_RU', 'DTR'),
-            validation_filename('METEO_RU', 'Precip'),
+            validation_filename('METEO_RU', 'DTR', 2017, 2019),
+            validation_filename('METEO_RU', 'Precip', 2017, 2019),
         ])
         self.assertIn('Нет наблюдений для календарных месяцев: 2', self.log.getvalue())
         self.assertIn('Недостаточно данных для 3 компонент', self.log.getvalue())
@@ -155,8 +184,9 @@ if hidden:
         winter, other_seasons = summary.split('СЕЗОН: Весна')
         self.assertNotIn('ЕОФ-1:', winter)
         self.assertIn('ЕОФ-1:', other_seasons)
-        dtr = pd.read_excel(eof_dir / 'Meteo_RU_DTR_EOF_Variance_All.xlsx')
-        precip = pd.read_excel(eof_dir / 'Meteo_RU_Precip_EOF_Variance_All.xlsx')
+        self.assertIn('ПЕРИОД: 2017-2019', summary)
+        dtr = pd.read_excel(eof_dir / 'Meteo_RU_DTR_EOF_Variance_All_2017-2019.xlsx')
+        precip = pd.read_excel(eof_dir / 'Meteo_RU_Precip_EOF_Variance_All_2017-2019.xlsx')
         self.assertIn('календарных месяцев: 2', dtr.loc[0, 'Статус'])
         self.assertEqual(precip['Компонента'].tolist(), ['ЕОФ-1', 'ЕОФ-2'])
 

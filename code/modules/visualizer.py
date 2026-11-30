@@ -16,11 +16,12 @@ import xarray as xr
 from itertools import product
 from pathlib import Path
 
-from .forecast_engine import read_prediction_csv, read_validation_csv
+from .forecast_engine import read_prediction_csv
 from .forecast_metrics import paired_predictions, pearson_correlation, regional_forecast_summary
 from .project_settings import (
-    ANALYSIS_YEAR, VALIDATION_START_YEAR, VALIDATION_END_YEAR, forecast_filename, validation_filename,
+    ANALYSIS_YEAR, VALIDATION_START_YEAR, VALIDATION_END_YEAR, forecast_filename,
 )
+from .validation_results import ValidationResults
 
 DATASETS = ('METEO_RU', 'CRU_CEDA')
 TARGETS = ('DTR', 'Precip')
@@ -458,19 +459,25 @@ class ValidationVisualizer(BaseVisualizer):
     def __init__(self, base_dir, results_dir, *, geography=None):
         super().__init__(base_dir, results_dir, "validation_results", geography=geography)
 
-    def run(self, start_year=VALIDATION_START_YEAR, end_year=VALIDATION_END_YEAR, *, end_year_by_dataset=None):
+    def run(self, start_year=VALIDATION_START_YEAR, end_year=VALIDATION_END_YEAR, *,
+            end_year_by_dataset=None, validation=None):
         print("\n--- [Viz] Прямой прогноз на 12 месяцев (Карты за весь период оценки) ---")
+        if validation is None:
+            validation = ValidationResults(
+                self.results_dir, start_year=start_year, end_year=end_year, end_year_by_dataset=end_year_by_dataset,
+            )
         for dataset, var in product(DATASETS, TARGETS):
-            final_year = end_year if end_year_by_dataset is None else end_year_by_dataset.get(dataset)
-            if final_year is None:
+            period = validation.period(dataset)
+            if period is None:
                 continue
-            years_range = f'{start_year}-{final_year}'
-            path = self.csv_dir / validation_filename(dataset, var, start_year, final_year)
-            df = self._read_map_csv(path, dataset, read_validation_csv)
+            first_year, final_year = period
+            path = validation.path(dataset, var)
+            years_range = f'{first_year}-{final_year}'
+            df = self._read_map_csv(path, dataset, validation.read)
             if df is None:
                 continue
             try:
-                df = df.loc[df['Date'].dt.year.between(start_year, final_year)]
+                df = df.loc[df['Date'].dt.year.between(first_year, final_year)]
                 if df.empty:
                     logger.warning('CSV %s пропущен: нет строк за период %s.', path, years_range)
                     continue

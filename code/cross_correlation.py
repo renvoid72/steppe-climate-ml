@@ -16,13 +16,11 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 from modules.cru_loader import load_monthly_cru
-from modules.forecast_engine import read_validation_csv
 from modules.forecast_metrics import pearson_correlation
 from modules.meteo_loader import load_monthly_meteo, meteo_input_files
 from modules.monthly_features import with_monthly_dates
-from modules.project_settings import (
-    VALIDATION_END_YEAR, VALIDATION_PERIOD, VALIDATION_START_YEAR, cru_csv_path, results_dir, validation_filename,
-)
+from modules.project_settings import cru_csv_path, results_dir
+from modules.validation_results import ValidationResults, standalone_validation
 
 # --- КОНСТАНТЫ ПУТЕЙ ---
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -84,10 +82,10 @@ RU_SEASONS_NAME = {
 }
 
 
-def validation_months(rows):
+def validation_months(rows, period):
     """Оставляет строки расчётного периода и приводит даты к началу месяца."""
     dates = pd.to_datetime(rows['Date']).dt.to_period('M').dt.to_timestamp()
-    return rows.assign(Date=dates).loc[dates.dt.year.between(VALIDATION_START_YEAR, VALIDATION_END_YEAR)]
+    return rows.assign(Date=dates).loc[dates.dt.year.between(*period)]
 
 
 def finite_pairs(rows, reference):
@@ -124,31 +122,33 @@ def write_season_summary(file, season, data, indent):
 
 
 class CrossCorrelationAnalyzer(BaseVisualizer):
-    def __init__(self, base_dir, results_dir, *, geography=None):
+    def __init__(self, base_dir, results_dir, *, geography=None, validation=None):
         """Инициализация путей, гео-маски и подложки через BaseVisualizer."""
         if not HAS_VISUALIZER:
             raise ImportError("Необходим класс BaseVisualizer из модуля visualizer.py")
         
         super().__init__(base_dir, results_dir, "cross_correlation_analysis", geography=geography)
+        self.validation = ValidationResults(results_dir) if validation is None else validation
         print(f"   -> Рабочая папка анализа: {self.work_dir}")
 
     def load_and_merge_data(self, *, inputs=None):
         """Сопоставляет METEO_RU с наблюдениями и прогнозами CRU по станции и месяцу."""
-        print(f"\n2. Сопоставление месячных рядов за {VALIDATION_PERIOD} гг...")
+        observation_period = self.validation.start_year, self.validation.end_year
+        forecast_period = self.validation.period('CRU_CEDA')
+        print("\n2. Сопоставление месячных рядов...")
         meteo = (load_monthly_meteo(*meteo_input_files(self.base_dir)) if inputs is None
                  else inputs.raw('METEO_RU')[0])
-        meteo = validation_months(with_monthly_dates(meteo))
+        meteo = validation_months(with_monthly_dates(meteo), observation_period)
         cru_path = cru_csv_path(self.base_dir)
         if inputs is not None or cru_path.is_file():
             cru_monthly = load_monthly_cru(cru_path) if inputs is None else inputs.raw('CRU_CEDA')[0]
-            cru = validation_months(with_monthly_dates(cru_monthly))
+            cru = validation_months(with_monthly_dates(cru_monthly), observation_period)
         else:
             print(f"   Фактические ряды CRU недоступны: {cru_path}. Запустите code/modules/prepare_cru.py.")
             cru = meteo.iloc[:0]
 
         keys = ['Date', 'WMO']
         meteo_columns = [*keys, 'Latitude', 'Longitude']
-        validation_dir = self.results_dir / 'validation_results' / 'csv_data'
         observation_pairs = {}
         forecast_pairs = {}
         for param in RU_VARS:
@@ -159,15 +159,15 @@ class CrossCorrelationAnalyzer(BaseVisualizer):
             paired_facts = meteo_values.merge(cru_values, on=keys, validate='one_to_one')
             observation_pairs[param] = finite_pairs(paired_facts, 'Fact_cru')
 
-            path = validation_dir / validation_filename('CRU_CEDA', param)
             try:
-                predictions = read_validation_csv(path, 'CRU_CEDA')
+                path = self.validation.path('CRU_CEDA', param)
+                predictions = self.validation.read(path, 'CRU_CEDA')
             except (OSError, ValueError) as error:
                 print(f"   Прогнозы CRU для {param} пропущены: {error}")
                 forecast_pairs[param] = meteo_values.iloc[:0].assign(Model='', Forecast_cru=np.nan)
                 continue
 
-            predictions = validation_months(predictions.loc[predictions['Target_Var'] == param])
+            predictions = validation_months(predictions.loc[predictions['Target_Var'] == param], forecast_period)
             predictions = predictions[[*keys, 'Model', 'Forecast']].rename(columns={'Forecast': 'Forecast_cru'})
             paired_forecasts = meteo_values.merge(predictions, on=keys, validate='one_to_many')
             forecast_pairs[param] = finite_pairs(paired_forecasts, 'Forecast_cru')
@@ -272,20 +272,27 @@ class CrossCorrelationAnalyzer(BaseVisualizer):
     def run_analysis(self, observation_pairs, forecast_pairs):
         """Рассчитывает сезонные корреляции и сохраняет карты, графики и сводку."""
         summary_path = self.work_dir / "correlation_summary.txt"
+        observation_period = f'{self.validation.start_year}-{self.validation.end_year}'
+        forecast_period = self.validation.period('CRU_CEDA')
         with summary_path.open('w', encoding='utf-8') as report:
-            report.write(f"СВОДНЫЙ ОТЧЕТ ПО СЕЗОННОМУ КРОСС-КОРРЕЛЯЦИОННОМУ АНАЛИЗУ ({VALIDATION_PERIOD} гг.)\n\n")
+            report.write("СВОДНЫЙ ОТЧЕТ ПО СЕЗОННОМУ КРОСС-КОРРЕЛЯЦИОННОМУ АНАЛИЗУ\n\n")
 
-            report.write("БЛОК 1: СРАВНЕНИЕ ДАТАСЕТОВ (Meteo_Fact vs CRU_Fact)\n")
+            report.write(f"БЛОК 1: СРАВНЕНИЕ ДАТАСЕТОВ (Meteo_Fact vs CRU_Fact, {observation_period} гг.)\n")
             for param, rows in observation_pairs.items():
                 print(f"   Сравнение наблюдений METEO_RU и CRU для {param}...")
                 report.write(f"Параметр: {RU_VARS[param]} ({param})\n")
                 for season, months in SEASONS.items():
                     seasonal = rows.loc[rows['Date'].dt.month.isin(months)]
-                    summary = self.analyze_season(seasonal, param, season)
+                    summary = self.analyze_season(seasonal, param, season, observation_period)
                     write_season_summary(report, season, summary, '  ')
                 report.write("\n")
 
             report.write("БЛОК 2: КРОСС-КОРРЕЛЯЦИЯ (Meteo_Fact vs CRU_Forecast)\n")
+            if forecast_period is None:
+                report.write("Результаты валидации CRU за запрошенный период отсутствуют.\n")
+                return
+            forecast_label = f'{forecast_period[0]}-{forecast_period[1]}'
+            report.write(f'Период прогнозов CRU: {forecast_label} гг.\n')
             for param, rows in forecast_pairs.items():
                 print(f"   Сравнение наблюдений METEO_RU с прогнозами CRU для {param}...")
                 report.write(f"Параметр: {RU_VARS[param]} ({param})\n")
@@ -294,20 +301,20 @@ class CrossCorrelationAnalyzer(BaseVisualizer):
                     model_rows = rows.loc[rows['Model'] == model]
                     for season, months in SEASONS.items():
                         seasonal = model_rows.loc[model_rows['Date'].dt.month.isin(months)]
-                        summary = self.analyze_season(seasonal, param, season, model=model)
+                        summary = self.analyze_season(seasonal, param, season, forecast_label, model=model)
                         write_season_summary(report, season, summary, '    ')
                     report.write("\n")
 
         print(f"   -> Сводный отчет сохранен в: {summary_path}")
 
-    def analyze_season(self, rows, param, season, *, model=None):
+    def analyze_season(self, rows, param, season, years, *, model=None):
         reference = 'Fact_cru' if model is None else 'Forecast_cru'
         stations, summary = summarize_correlations(rows, reference)
         overall_r = summary['overall_r']
         if stations.empty and not np.isfinite(overall_r):
             return summary
 
-        period = f"Параметр: {RU_VARS[param]} | Сезон: {RU_SEASONS_NAME[season]} | {VALIDATION_PERIOD} гг."
+        period = f"Параметр: {RU_VARS[param]} | Сезон: {RU_SEASONS_NAME[season]} | {years} гг."
         if model is None:
             comparison = "Наблюдения METEO_RU и фактические значения CRU"
             ylabel = f"Фактические значения CRU, {RU_VARS_UNITS[param]}"
@@ -346,12 +353,12 @@ class CrossCorrelationAnalyzer(BaseVisualizer):
                         print(f"   ! Не удалось удалить папку {folder_path.name}: {e}")
 
 
-def main(*, inputs=None, geography=None):
+def main(*, inputs=None, geography=None, validation=None):
     print(">>> СТАРТ РАБОТЫ КРОСС-КОРРЕЛЯЦИОННОГО МОДУЛЯ <<<\n")
     
     try:
         # Инициализация анализатора
-        analyzer = CrossCorrelationAnalyzer(PROJECT_DIR, RESULTS_DIR, geography=geography)
+        analyzer = CrossCorrelationAnalyzer(PROJECT_DIR, RESULTS_DIR, geography=geography, validation=validation)
         
         # Шаг 1. Загрузка и объединение данных
         observation_pairs, forecast_pairs = analyzer.load_and_merge_data(inputs=inputs)
@@ -371,4 +378,4 @@ def main(*, inputs=None, geography=None):
 
 
 if __name__ == "__main__":
-    main()
+    main(validation=standalone_validation(RESULTS_DIR, 'Сезонные корреляции.', datasets=('CRU_CEDA',)))
