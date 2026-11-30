@@ -51,7 +51,7 @@ class MeteoPrecipitationTest(unittest.TestCase):
         self.assertIn('подготовка степной маски', messages.output[0])
         self.assertIn(str(self.loader.path_eco), messages.output[0])
 
-    def test_full_run_builds_station_map_once_with_or_without_prepared_data(self):
+    def test_full_run_builds_station_map_once_and_shares_map_geography(self):
         import main
 
         for prepared in (False, True):
@@ -64,14 +64,14 @@ class MeteoPrecipitationTest(unittest.TestCase):
                     patch.multiple(main, PROJECT_DIR=self.base_dir, RESULTS_DIR=self.base_dir,
                                    ensure_cru_csv=DEFAULT, StandardForecaster=DEFAULT,
                                    LongTermValidator=DEFAULT, StandardForecastVisualizer=DEFAULT,
-                                   ValidationVisualizer=DEFAULT),
+                                   ValidationVisualizer=DEFAULT, MapGeography=DEFAULT) as scenario,
                     patch.object(main, 'SteppeClimateLoader', return_value=self.loader),
                     patch('modules.tuning_lab.main'),
                     patch('lstm.main'),
                     patch('forecast_report.main'),
-                    patch('analytics.main'),
-                    patch('eof.main'),
-                    patch('cross_correlation.main'),
+                    patch('analytics.main') as atlas,
+                    patch('eof.main') as eof,
+                    patch('cross_correlation.main') as correlations,
                     patch.multiple(self.loader, step_1_create_mask=DEFAULT, step_2_find_stations=DEFAULT,
                                    step_3_download_data=DEFAULT, step_4_save=DEFAULT, step_5_visualize=DEFAULT)
                     as steps,
@@ -81,6 +81,12 @@ class MeteoPrecipitationTest(unittest.TestCase):
                 steps['step_1_create_mask'].assert_called_once_with()
                 steps['step_5_visualize'].assert_called_once_with()
                 self.assertEqual(steps['step_3_download_data'].call_count, int(not prepared))
+                scenario['MapGeography'].assert_called_once_with(self.base_dir)
+                geography = scenario['MapGeography'].return_value
+                for stage in (scenario['StandardForecastVisualizer'], scenario['ValidationVisualizer'],
+                              atlas, eof, correlations):
+                    stage.assert_called_once()
+                    self.assertIs(stage.call_args.kwargs['geography'], geography)
                 if prepared:
                     self.assertEqual(self.loader.final_meta['WMO'].tolist(), [1])
 

@@ -89,17 +89,18 @@ class AnalyticsTest(unittest.TestCase):
         ], columns=['Date', 'WMO', 'Latitude', 'Longitude', 'Fact', 'Forecast', 'Model'])
         pivoted = analytics.pivot_forecasts(rows)
         with (
-            patch.object(analytics, 'BaseVisualizer') as visualizer,
+            patch.object(analytics, 'MapGeography') as geography,
             patch.object(analytics, 'plot_interpolated_map', wraps=analytics.plot_interpolated_map) as plot,
             patch('matplotlib.figure.Figure.savefig') as save,
         ):
-            visualizer.return_value.world_map = None
-            visualizer.return_value.clip_map.side_effect = lambda data, name: data
+            geography.return_value.world_map = None
+            geography.return_value.clip_map.side_effect = lambda data, name: data
             analytics.generate_map_atlas({'meteo': {'pivoted': pivoted, 'var': 'Precip', 'dataset': 'METEO_RU'}})
 
         self.assertEqual(plot.call_count, 2)
         self.assertEqual(save.call_count, 4)
-        self.assertEqual([call.args[1] for call in visualizer.return_value.clip_map.call_args_list], [
+        geography.assert_called_once_with(analytics.PROJECT_DIR)
+        self.assertEqual([call.args[1] for call in geography.return_value.clip_map.call_args_list], [
             'Метео_РФ_Осадки_Факт_Июнь_2020',
             'Метео_РФ_Осадки_Ближайшие_Соседи_Июнь_2020',
         ])

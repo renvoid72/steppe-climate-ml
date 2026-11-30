@@ -11,7 +11,7 @@ from modules.meteo_loader import SteppeClimateLoader, meteo_input_files
 from modules.forecast_engine import LongTermValidator, MonthlyInputs, StandardForecaster
 from modules.model_parameters import MODEL_PARAMS_FILENAME
 from modules.project_settings import ANALYSIS_YEAR, VALIDATION_START_YEAR, VALIDATION_END_YEAR, results_dir
-from modules.visualizer import StandardForecastVisualizer, ValidationVisualizer
+from modules.visualizer import MapGeography, StandardForecastVisualizer, ValidationVisualizer
 from modules.prepare_cru import ensure_cru_csv
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -67,19 +67,21 @@ def main(argv=None):
     print("БЛОК 2: ГЕНЕРАЦИЯ ОТЧЕТОВ И КАРТ")
     print("="*60)
     
+    geography = MapGeography(PROJECT_DIR)
+
     # Viz Standard
-    viz_std = StandardForecastVisualizer(base_dir=PROJECT_DIR, results_dir=RESULTS_DIR)
+    viz_std = StandardForecastVisualizer(base_dir=PROJECT_DIR, results_dir=RESULTS_DIR, geography=geography)
     viz_std.run()
     
     # Viz Validation
-    viz_val = ValidationVisualizer(base_dir=PROJECT_DIR, results_dir=RESULTS_DIR)
+    viz_val = ValidationVisualizer(base_dir=PROJECT_DIR, results_dir=RESULTS_DIR, geography=geography)
     viz_val.run(end_year_by_dataset=validation_end_years)
 
-    run_additional_stages(force=args.force, inputs=inputs, build_station_map=meteo_ready)
+    run_additional_stages(force=args.force, inputs=inputs, build_station_map=meteo_ready, geography=geography)
 
     print(f"\n>>> ГОТОВО! Все результаты в папке: {RESULTS_DIR} <<<")
 
-def run_additional_stages(*, force, inputs, build_station_map):
+def run_additional_stages(*, force, inputs, build_station_map, geography):
     import analytics
     import cross_correlation
     import eof
@@ -90,9 +92,9 @@ def run_additional_stages(*, force, inputs, build_station_map):
     forecast_report.main(inputs=inputs)
     if build_station_map:
         SteppeClimateLoader(PROJECT_DIR).render_saved_station_map()
-    analytics.main(inputs=inputs)
-    eof.main(inputs=inputs)
-    cross_correlation.main(inputs=inputs)
+    analytics.main(inputs=inputs, geography=geography)
+    eof.main(inputs=inputs, geography=geography)
+    cross_correlation.main(inputs=inputs, geography=geography)
 
 
 if __name__ == "__main__":

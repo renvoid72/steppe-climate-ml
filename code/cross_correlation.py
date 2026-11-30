@@ -124,12 +124,12 @@ def write_season_summary(file, season, data, indent):
 
 
 class CrossCorrelationAnalyzer(BaseVisualizer):
-    def __init__(self, base_dir, results_dir):
+    def __init__(self, base_dir, results_dir, *, geography=None):
         """Инициализация путей, гео-маски и подложки через BaseVisualizer."""
         if not HAS_VISUALIZER:
             raise ImportError("Необходим класс BaseVisualizer из модуля visualizer.py")
         
-        super().__init__(base_dir, results_dir, "cross_correlation_analysis")
+        super().__init__(base_dir, results_dir, "cross_correlation_analysis", geography=geography)
         print(f"   -> Рабочая папка анализа: {self.work_dir}")
 
     def load_and_merge_data(self, *, inputs=None):
@@ -187,15 +187,16 @@ class CrossCorrelationAnalyzer(BaseVisualizer):
         points = np.column_stack((lats, lons))
         da = interpolate_map(points, values, grid_lat, grid_lon).clip(min=-1, max=1)
         vmin = -1.0 if min(values.min(), np.nanmin(da.values, initial=0)) < 0 else 0.0
-        da = self.clip_map(da, filename_base)
+        da = self.geography.clip_map(da, filename_base)
         if da is None:
             return
         
         # Отрисовка карты
         fig, ax = plt.subplots(figsize=(18, 6))
         
-        if self.world_map is not None:
-            self.world_map.plot(ax=ax, color='#e0e0e0', edgecolor='white', linewidth=0.2, zorder=0)
+        world_map = self.geography.world_map
+        if world_map is not None:
+            world_map.plot(ax=ax, color='#e0e0e0', edgecolor='white', linewidth=0.2, zorder=0)
             
         im = plot_interpolated_map(ax, da, points, values, cmap='coolwarm', vmin=vmin, vmax=1.0)
         ax.grid(True, linestyle=':', alpha=0.4, color='black', linewidth=0.8, zorder=2)
@@ -345,12 +346,12 @@ class CrossCorrelationAnalyzer(BaseVisualizer):
                         print(f"   ! Не удалось удалить папку {folder_path.name}: {e}")
 
 
-def main(*, inputs=None):
+def main(*, inputs=None, geography=None):
     print(">>> СТАРТ РАБОТЫ КРОСС-КОРРЕЛЯЦИОННОГО МОДУЛЯ <<<\n")
     
     try:
         # Инициализация анализатора
-        analyzer = CrossCorrelationAnalyzer(PROJECT_DIR, RESULTS_DIR)
+        analyzer = CrossCorrelationAnalyzer(PROJECT_DIR, RESULTS_DIR, geography=geography)
         
         # Шаг 1. Загрузка и объединение данных
         observation_pairs, forecast_pairs = analyzer.load_and_merge_data(inputs=inputs)
