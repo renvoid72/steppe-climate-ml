@@ -6,8 +6,10 @@ import sys
 current_dir = Path(__file__).resolve().parent
 sys.path.append(str(current_dir))
 
+from modules import tuning_lab
 from modules.meteo_loader import SteppeClimateLoader, meteo_input_files
 from modules.forecast_engine import StandardForecaster, LongTermValidator
+from modules.model_parameters import MODEL_PARAMS_FILENAME
 from modules.project_settings import ANALYSIS_YEAR, VALIDATION_START_YEAR, VALIDATION_END_YEAR, results_dir
 from modules.visualizer import StandardForecastVisualizer, ValidationVisualizer
 from modules.prepare_cru import ensure_cru_csv
@@ -16,8 +18,9 @@ PROJECT_DIR = Path(__file__).resolve().parent.parent
 RESULTS_DIR = results_dir(PROJECT_DIR)
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Рассчитывает прогнозы, валидацию и карты.')
+    parser = argparse.ArgumentParser(description='Выполняет полный расчёт и собирает результаты курсовой.')
     parser.add_argument('--force', action='store_true', help='Пересчитать прогнозы и валидацию при наличии готовых CSV.')
+    parser.add_argument('--retune', action='store_true', help='Повторить подбор параметров RF, KNN и MLP.')
     args = parser.parse_args(argv)
 
     print("\n>>> СТАРТ ИНФОРМАЦИОННОЙ СИСТЕМЫ <<<\n")
@@ -28,6 +31,9 @@ def main(argv=None):
         SteppeClimateLoader(PROJECT_DIR).run()
     
     ensure_cru_csv(PROJECT_DIR)
+    if args.retune or not (RESULTS_DIR / MODEL_PARAMS_FILENAME).is_file():
+        print('Подбор параметров RF, KNN и MLP для обоих режимов.')
+        tuning_lab.main([])
     
     # 2. ПРОГНОЗЫ
     print("\n" + "="*60)
@@ -61,7 +67,25 @@ def main(argv=None):
     viz_val = ValidationVisualizer(base_dir=PROJECT_DIR, results_dir=RESULTS_DIR)
     viz_val.run(end_year_by_dataset=validation_end_years)
 
+    run_additional_stages(force=args.force)
+
     print(f"\n>>> ГОТОВО! Все результаты в папке: {RESULTS_DIR} <<<")
+
+def run_additional_stages(*, force):
+    import analytics
+    import cross_correlation
+    import eof
+    import forecast_report
+    import lstm
+    import map_meteo
+
+    lstm.main(force=force)
+    forecast_report.main()
+    map_meteo.main()
+    analytics.main()
+    eof.main()
+    cross_correlation.main()
+
 
 if __name__ == "__main__":
     main()

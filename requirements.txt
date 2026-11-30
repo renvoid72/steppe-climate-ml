@@ -5,6 +5,7 @@ numpy==2.3.4
 pandas==2.3.3
 scikit-learn==1.7.2
 scipy==1.16.3
+torch==2.13.0
 
 # ГИС, NetCDF и отчёты
 dask==2025.12.0

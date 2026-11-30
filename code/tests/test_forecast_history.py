@@ -308,7 +308,7 @@ class ForecastHistoryTest(unittest.TestCase):
 
         def predict(train, test, model_name, target_var, dataset_name, *, y_train, mode, timings):
             self.assertEqual(mode, ANNUAL_FORECAST_MODE)
-            self.assertIsNone(timings)
+            self.assertIsNotNone(timings)
             year = test['Date'].dt.year.unique().item()
             self.assertTrue((train['Date'].dt.year < year).all())
             months = np.tile(np.arange(1, 13), (len(train), 1))
@@ -534,6 +534,8 @@ class ForecastCacheFreshnessTest(unittest.TestCase):
         with (
             patch.object(main, 'PROJECT_DIR', self.base),
             patch.object(main, 'RESULTS_DIR', self.base),
+            patch.object(main.tuning_lab, 'main') as tune,
+            patch.object(main, 'run_additional_stages') as stages,
             patch.object(main, 'VALIDATION_START_YEAR', 2022),
             patch.object(main, 'VALIDATION_END_YEAR', 2024),
             patch.object(main, 'StandardForecaster', return_value=standard),
@@ -545,7 +547,10 @@ class ForecastCacheFreshnessTest(unittest.TestCase):
             main.main([])
             output.truncate(0)
             output.seek(0)
+            (self.base / main.MODEL_PARAMS_FILENAME).touch()
             main.main(['--force'])
+            stages.assert_called_with(force=True)
+            tune.assert_called_once_with([])
 
         log = output.getvalue()
         self.assertEqual(log.count('задан --force'), 12)

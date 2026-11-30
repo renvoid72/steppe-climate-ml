@@ -20,7 +20,7 @@ from .forecast_metrics import (
     calculate_climatology_comparison, format_forecast_metrics, paired_predictions, station_month_climatology,
 )
 from .forecast_metadata import (
-    check_forecast_metadata, input_file_state, save_forecast_result, sha256_file, training_split,
+    compatible_code_hashes, check_forecast_metadata, input_file_state, save_forecast_result, sha256_file, training_split,
 )
 from .meteo_loader import load_monthly_meteo, meteo_input_files
 from .mlp_diagnostics import MlpDiagnostics
@@ -52,6 +52,9 @@ REGRESSORS = {
 class ForecastTimings:
     fit_seconds: float = 0.0
     predict_seconds: float = 0.0
+
+    def record(self, predictions):
+        return {'fit_seconds': self.fit_seconds, 'predict_seconds': self.predict_seconds, 'predictions': predictions}
 
 
 def prepare_monthly_forecast_data(monthly, dataset_name):
@@ -194,7 +197,7 @@ class BaseForecaster:
         records = self.parameter_records[self.forecast_mode][dataset_name][target_var]
         return parameter_digest({name: record['parameters'] for name, record in records.items()})
 
-    def _load_cached_predictions(self, filename, dataset_name, target_var, hashes):
+    def _load_cached_predictions(self, filename, dataset_name, target_var, hashes, *, allow_empty=False):
         """Читает совместимый CSV или сообщает причину пересчёта."""
         path = self.output_dir / filename
         if self.forecast_mode == ANNUAL_FORECAST_MODE:
@@ -202,8 +205,12 @@ class BaseForecaster:
         else:
             df = read_prediction_csv(path, dataset_name)
 
-        if df.empty or not set(FORECAST_COLUMNS).issubset(df.columns):
-            raise ValueError('CSV пуст или отсутствуют обязательные колонки')
+        if not set(FORECAST_COLUMNS).issubset(df.columns):
+            raise ValueError('В CSV отсутствуют обязательные колонки')
+        if df.empty:
+            if allow_empty:
+                return df
+            raise ValueError('CSV пуст')
         expected_values = (
             ('History_Policy', HISTORY_POLICIES[dataset_name], 'изменились правила отбора истории'),
             ('Target_Var', target_var, 'в CSV указан другой показатель'),
@@ -214,21 +221,28 @@ class BaseForecaster:
         for column, expected, reason in expected_values:
             if column not in df.columns:
                 raise ValueError(f'в CSV отсутствует поле {column}')
-            if not df[column].eq(expected).all():
+            accepted = compatible_code_hashes(expected) if column == 'Forecast_Code_Hash' else (expected,)
+            if not df[column].isin(accepted).all():
                 raise ValueError(reason)
         return df
+
+    def read_result(self, filename, dataset_name, target_var, hashes, evaluation_period):
+        path = self.output_dir / filename
+        initial_state = input_file_state((path,))
+        cached = self._load_cached_predictions(filename, dataset_name, target_var, hashes, allow_empty=True)
+        metadata = check_forecast_metadata(path, evaluation_period)
+        if cached.empty and metadata.get('run_settings') != self._cache_settings(dataset_name, target_var, hashes):
+            raise ValueError('CSV пуст и не содержит подтверждённых условий расчёта')
+        if input_file_state((path,)) != initial_state:
+            raise ValueError('CSV изменился при чтении')
+        return cached, metadata
 
     def _report_cached_metrics(self, filename, dataset_name, target_var, climatology, hashes, evaluation_period, *, force):
         if force:
             print(f'  [RUN] {filename}: задан --force.')
             return False
-        path = self.output_dir / filename
         try:
-            initial_state = input_file_state((path,))
-            cached = self._load_cached_predictions(filename, dataset_name, target_var, hashes)
-            check_forecast_metadata(path, evaluation_period)
-            if input_file_state((path,)) != initial_state:
-                raise ValueError('CSV изменился при чтении')
+            cached, _ = self.read_result(filename, dataset_name, target_var, hashes, evaluation_period)
         except FileNotFoundError:
             print(f'  [RUN] {filename}: CSV отсутствует.')
             return False
@@ -244,6 +258,10 @@ class BaseForecaster:
             print(format_forecast_metrics(metrics, padding='      '))
         return True
 
+    def _cache_settings(self, dataset_name, target, hashes):
+        return {**hashes, 'dataset': dataset_name, 'target': target, 'mode': self.forecast_mode,
+                'parameters': self._parameter_digest(dataset_name, target)}
+
     def _save_predictions(self, predictions, filename, dataset_name, hashes, *, source, target, evaluation_period, models):
         df = pd.concat(predictions) if predictions else pd.DataFrame(columns=FORECAST_COLUMNS)
         df = df.assign(**hashes)
@@ -257,6 +275,7 @@ class BaseForecaster:
         save_forecast_result(
             self.output_dir / filename, df, source=source, mode=self.forecast_mode, target=target,
             evaluation_period=evaluation_period, models=models,
+            run_settings=self._cache_settings(dataset_name, target, hashes),
         )
 
     def _can_predict(self, df_train, df_test, model_name, target_var, dataset_name, *, mode=None):
@@ -405,14 +424,16 @@ class StandardForecaster(BaseForecaster):
             
             for model_name in self.model_classes.keys():
                 print(f"  Модель: {model_name}...", end=" ", flush=True)
+                timings = ForecastTimings()
                 results, training = self._monthly_model_forecast(
-                    df_full, train_rows, eligible_forecasts, forecast_dates, model_name, target_var, dataset_name,
+                    df_full, train_rows, eligible_forecasts, forecast_dates, model_name, target_var, dataset_name, timings=timings,
                 )
                 pairs = paired_predictions(results)
                 self._print_coverage(len(forecast_rows), len(eligible_forecasts), len(results), len(pairs))
                 if not results.empty:
                     all_predictions.append(results)
                     models[model_name] = self._model_metadata(model_name, target_var, dataset_name, training)
+                    models[model_name]['timing'] = timings.record(len(results))
                 else:
                     print("    Нет строк для прогноза.")
 
@@ -476,12 +497,14 @@ class LongTermValidator(BaseForecaster):
             for model_name in self.model_classes:
                 print(f"    {model_name}:")
                 print(f"      Пар станция-год до отбора: {candidate_count}, после отбора: {eligible_count}")
+                timings = ForecastTimings()
                 results, training = self._annual_model_forecast(
-                    features, targets, test_years, model_name, target_var, dataset_name,
+                    features, targets, test_years, model_name, target_var, dataset_name, timings=timings,
                 )
                 if not results.empty:
                     all_predictions.append(results)
                     models[model_name] = self._model_metadata(model_name, target_var, dataset_name, training)
+                    models[model_name]['timing'] = timings.record(len(results))
                 else:
                     print("      Нет строк для прогноза.")
 

@@ -248,6 +248,11 @@ class LSTMCalendarWindowsTest(unittest.TestCase):
             redirect_stdout(StringIO()),
         ):
             engine.run_validation(2024, 'CRU_CEDA', end_year=2025)
+            previous_calls = train.call_count
+            engine.run_validation(2024, 'CRU_CEDA', end_year=2025)
+            self.assertEqual(train.call_count, previous_calls)
+            engine.run_validation(2024, 'CRU_CEDA', end_year=2025, force=True)
+            self.assertEqual(train.call_count, 2 * previous_calls)
 
         metadata = json.loads((output / 'Validation_CRU_CEDA_DTR_2024-2024.json').read_text(encoding='utf-8'))
         model = metadata['models'][lstm.LSTM_MODEL_NAME]
