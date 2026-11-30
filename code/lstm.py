@@ -9,6 +9,7 @@
 """
 
 import sys
+import argparse
 import os
 import time
 from pathlib import Path
@@ -25,11 +26,11 @@ from modules.annual_forecast import (
 )
 from modules.cru_loader import load_monthly_cru
 from modules.forecast_engine import (
-    load_forecast_input_snapshot, mark_prediction_source, prepare_monthly_forecast_data,
+    ForecastTimings, files_digest, load_forecast_input_snapshot, mark_prediction_source, prepare_monthly_forecast_data,
 )
-from modules.forecast_metadata import save_forecast_result, training_split
+from modules.forecast_metadata import check_forecast_metadata, input_file_state, save_forecast_result, training_split
 from modules.forecast_metrics import (
-    calculate_climatology_comparison, format_forecast_metrics, paired_predictions, station_month_climatology,
+    paired_predictions, station_month_climatology,
 )
 from modules.model_parameters import MONTHLY_FORECAST_MODE
 from modules.project_settings import (
@@ -37,7 +38,7 @@ from modules.project_settings import (
     cru_csv_path, forecast_filename, results_dir, validation_filename,
 )
 from modules.prepare_cru import ensure_cru_csv
-from modules.reporting import DualLogger
+from modules.reporting import DualLogger, ForecastSummary
 
 # --- СИСТЕМНЫЕ ПУТИ ---
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -52,6 +53,9 @@ REPORT_FILE = RESULTS_DIR / "forecast_report.txt"
 FORECAST_COLUMNS = ['Date', 'WMO', 'Latitude', 'Longitude', 'Forecast', 'Fact', 'Model', 'Target_Var']
 LSTM_MODEL_NAME = 'LSTM Neural Network'
 LSTM_NETWORK = {'hidden_dim': 64, 'num_layers': 2, 'dropout': 0.2, 'head_dim': 32, 'head_dropout': 0.1}
+LSTM_CODE_HASH = files_digest([Path(__file__), *(MODULES_DIR / name for name in (
+    'forecast_engine.py', 'annual_forecast.py', 'monthly_features.py', 'meteo_loader.py', 'cru_loader.py',
+))])
 LSTM_SEED = 42
 LSTM_BATCH_SIZE = 256
 LSTM_OPTIMIZER = {'lr': 0.005, 'weight_decay': 1e-4}
@@ -106,13 +110,12 @@ class ClimateLSTM(nn.Module):
 # ==============================================================================
 # ОСНОВНОЙ ДВИЖОК ОБУЧЕНИЯ И ПРОГНОЗИРОВАНИЯ LSTM
 # ==============================================================================
-class LSTMFORECASTENGINE:
+class LSTMFORECASTENGINE(ForecastSummary):
     def __init__(self, base_dir=PROJECT_DIR, lookback_window=12):
         self.base_dir = Path(base_dir)
         self.lookback = lookback_window # 12 месяцев истории
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-        self.summary_table = []
-        self.accuracy_table = []
+        super().__init__()
 
     def load_data(self, dataset_name):
         """Загрузка и базовая подготовка климатических данных."""
@@ -278,8 +281,6 @@ class LSTMFORECASTENGINE:
         return model, scaler, y_scaler
 
     def _model_metadata(self, input_dim, output_dim, epochs, training):
-        if not training:
-            return {}
         return {LSTM_MODEL_NAME: {
             'parameters': {
                 'lookback_months': self.lookback,
@@ -318,7 +319,41 @@ class LSTMFORECASTENGINE:
     # ==========================================================================
     # 1. СТАНДАРТНЫЙ ПРОГНОЗ (1 ГОД ПОШАГОВО WALK-FORWARD)
     # ==========================================================================
-    def run_standard_forecast(self, target_year, dataset_name):
+    def _timestamp(self):
+        if self.device.type == 'cuda':
+            torch.cuda.synchronize(self.device)
+        return time.perf_counter()
+
+    def _run_settings(self, epochs):
+        settings = {'code_hash': LSTM_CODE_HASH, 'torch': str(torch.__version__),
+                    'device': str(self.device), 'lookback': self.lookback, 'epochs': epochs}
+        if self.device.type == 'cuda':
+            settings['gpu'] = torch.cuda.get_device_name(self.device)
+        return settings
+
+    def _reuse(self, path, period, source, settings, mode, target, block, normals, force):
+        if force:
+            return False
+        try:
+            initial = input_file_state((path,))
+            metadata = check_forecast_metadata(path, period)
+            if (metadata.get('run_settings') != settings or metadata['source'] != source
+                    or metadata['forecast_mode'] != mode or metadata['target'] != target):
+                raise ValueError('изменились условия расчёта')
+            rows = pd.read_csv(path)
+            if input_file_state((path,)) != initial:
+                raise ValueError('CSV изменился при чтении')
+        except (OSError, KeyError, ValueError) as error:
+            print(f'[RUN] {path.name}: {error}')
+            return False
+        timing = metadata['models'].get(LSTM_MODEL_NAME, {}).get('timing')
+        print(f'[SKIP] {path.name}')
+        if mode == ANNUAL_FORECAST_MODE and not rows.empty:
+            print_monthly_errors(paired_predictions(rows))
+        self.add_result(rows, normals, block, source['dataset'], target, LSTM_MODEL_NAME, timing)
+        return True
+
+    def run_standard_forecast(self, target_year, dataset_name, *, force=False):
         print("\n" + "="*80)
         print(f" БЛОК 1: ПРОГНОЗ НА МЕСЯЦ ({dataset_name} | Период оценки: {target_year})")
         print(" Переобучение ежемесячно")
@@ -338,6 +373,11 @@ class LSTMFORECASTENGINE:
         STD_CSV_DIR.mkdir(parents=True, exist_ok=True)
         for target_var in ['DTR', 'Precip']:
             fname = forecast_filename(dataset_name, target_var, target_year)
+            settings = self._run_settings(epochs)
+            block = f'Стандартный прогноз ({target_year})'
+            if self._reuse(STD_CSV_DIR / fname, evaluation_period, source, settings, MONTHLY_FORECAST_MODE,
+                           target_var, block, climatology, force):
+                continue
             print(f"\n---> Параметр: {target_var} <---")
             print(f"\n  * Модель: {LSTM_MODEL_NAME}")
 
@@ -349,7 +389,6 @@ class LSTMFORECASTENGINE:
             training = []
             total_fit_time = 0.0
             total_pred_time = 0.0
-            total_samples = 0
 
             # Пошаговый помесячный Walk-Forward для 12 месяцев целевого года
             for month_num in range(1, 13):
@@ -368,14 +407,14 @@ class LSTMFORECASTENGINE:
                 test_lon = lons_all[test_mask]
 
                 # 1. Обучение сети
-                t_fit_start = time.perf_counter()
+                t_fit_start = self._timestamp()
                 model, feat_scaler, y_scaler = self._train_lstm_model(X_train, y_train, target_var, epochs=epochs)
-                t_fit_end = time.perf_counter()
+                t_fit_end = self._timestamp()
                 fit_t = t_fit_end - t_fit_start
                 training.append(training_split(forecast_date, dates_all[train_mask]))
 
                 # 2. Инференс прогноза
-                t_pred_start = time.perf_counter()
+                t_pred_start = self._timestamp()
                 # Сохраняем состав батча, по которому рассчитываются метрики.
                 scored = has_fact[test_mask]
                 preds = np.empty(len(y_test), dtype=np.float32)
@@ -384,12 +423,11 @@ class LSTMFORECASTENGINE:
                         preds[batch] = self._predict_lstm(
                             model, feat_scaler, y_scaler, X_test[batch], target_var,
                         ).reshape(-1)
-                t_pred_end = time.perf_counter()
+                t_pred_end = self._timestamp()
                 pred_t = t_pred_end - t_pred_start
 
                 total_fit_time += fit_t
                 total_pred_time += pred_t
-                total_samples += len(preds)
 
                 # Сохранение результатов шага
                 for i in range(len(preds)):
@@ -405,46 +443,24 @@ class LSTMFORECASTENGINE:
                     })
 
             df_out = pd.DataFrame(all_res_rows, columns=FORECAST_COLUMNS)
-            pairs = paired_predictions(df_out)
-            metrics = calculate_climatology_comparison(df_out, climatology, target_var)
-
-            speed_samples_sec = total_samples / total_pred_time if total_pred_time > 0 else 0.0
-            total_time = total_fit_time + total_pred_time
-
-            print(f"    - Время обучения (Fit Time):      {total_fit_time:.4f} сек")
-            print(f"    - Время прогноза (Predict Time):  {total_pred_time:.4f} сек")
-            print(f"    - Суммарное время (Total Time):   {total_time:.4f} сек")
-            print(f"    - Скорость вычислений:            {speed_samples_sec:.2f} записей/сек ({total_pred_time/12:.4f} сек/месяц)")
-            print(f"    - Месячных прогнозов: {len(df_out)}, пар с фактом: {len(pairs)}")
-            print(format_forecast_metrics(metrics, padding='    '))
-
             # Сохранение CSV
             df_out = df_out.round({'Forecast': 4, 'Fact': 4})
             mark_prediction_source(df_out, dataset_name)
+            models = self._model_metadata(X_all.shape[2], 1, epochs, training)
+            timing = ForecastTimings(total_fit_time, total_pred_time).record(len(df_out))
+            timing['device'] = str(self.device)
+            models[LSTM_MODEL_NAME]['timing'] = timing
             save_forecast_result(
                 STD_CSV_DIR / fname, df_out, source=source, mode=MONTHLY_FORECAST_MODE, target=target_var,
-                evaluation_period=evaluation_period, models=self._model_metadata(X_all.shape[2], 1, epochs, training),
+                evaluation_period=evaluation_period, models=models, run_settings=settings,
             )
+            self.add_result(df_out, climatology, block, dataset_name, target_var, LSTM_MODEL_NAME, timing)
 
-            model_info = {
-                'Блок': f'Стандартный прогноз ({target_year})',
-                'Датасет': dataset_name,
-                'Параметр': target_var,
-                'Модель': LSTM_MODEL_NAME,
-            }
-            self.summary_table.append({
-                **model_info,
-                'Fit Time (с)': round(total_fit_time, 4),
-                'Predict Time (с)': round(total_pred_time, 4),
-                'Total Time (с)': round(total_time, 4),
-                'Скорость (зап/с)': round(speed_samples_sec, 2),
-            })
-            self.accuracy_table.extend({**model_info, **row} for row in metrics)
 
     # ==========================================================================
     # 2. ДОЛГОСРОЧНАЯ ВАЛИДАЦИЯ
     # ==========================================================================
-    def run_validation(self, split_year, dataset_name, end_year=VALIDATION_END_YEAR):
+    def run_validation(self, split_year, dataset_name, end_year=VALIDATION_END_YEAR, *, force=False):
         print("\n" + "="*80)
         print(f" БЛОК 2: ПРЯМОЙ ПРОГНОЗ НА 12 МЕСЯЦЕВ ({dataset_name} | Период оценки: {split_year}-{end_year})")
         print(" Переобучение ежегодно")
@@ -471,6 +487,11 @@ class LSTMFORECASTENGINE:
         VAL_CSV_DIR.mkdir(parents=True, exist_ok=True)
         for target_var in ['DTR', 'Precip']:
             fname = validation_filename(dataset_name, target_var, split_year, final_year)
+            settings = self._run_settings(epochs)
+            block = f'Валидация ({split_year}-{final_year})'
+            if self._reuse(VAL_CSV_DIR / fname, evaluation_period, source, settings, ANNUAL_FORECAST_MODE,
+                           target_var, block, climatology, force):
+                continue
             print(f"\n---> Параметр: {target_var} <---")
             print(f"\n  * Модель: {LSTM_MODEL_NAME}")
 
@@ -487,79 +508,39 @@ class LSTMFORECASTENGINE:
                 if not np.any(train_mask) or not np.any(test_mask):
                     continue
 
-                t_fit_start = time.perf_counter()
+                t_fit_start = self._timestamp()
                 model, feat_scaler, y_scaler = self._train_lstm_model(
                     X_all[train_mask], targets[train_mask], target_var, epochs=epochs,
                 )
-                total_fit_time += time.perf_counter() - t_fit_start
+                total_fit_time += self._timestamp() - t_fit_start
                 training.append(training_split(dates[test_mask][0], dates[train_mask], horizon_months=targets.shape[1]))
 
-                t_pred_start = time.perf_counter()
+                t_pred_start = self._timestamp()
                 preds = self._predict_lstm(model, feat_scaler, y_scaler, X_all[test_mask], target_var)
-                total_pred_time += time.perf_counter() - t_pred_start
+                total_pred_time += self._timestamp() - t_pred_start
                 results.append(annual_prediction_rows(
                     anchors.loc[test_mask], preds, targets[test_mask], LSTM_MODEL_NAME, target_var,
                 ))
 
             df_out = pd.concat(results, ignore_index=True) if results else pd.DataFrame(columns=FORECAST_COLUMNS)
-            pairs = paired_predictions(df_out)
-            if not df_out.empty:
-                print_monthly_errors(pairs)
-            metrics = calculate_climatology_comparison(df_out, climatology, target_var)
-
-            speed_samples_sec = len(df_out) / total_pred_time if total_pred_time > 0 else 0.0
-            total_time = total_fit_time + total_pred_time
-
-            print(f"    - Время обучения (Fit Time):      {total_fit_time:.4f} сек")
-            print(f"    - Время прогноза (Predict Time):  {total_pred_time:.4f} сек")
-            print(f"    - Суммарное время (Total Time):   {total_time:.4f} сек")
-            print(f"    - Скорость вычислений:            {speed_samples_sec:.2f} записей/сек ({total_pred_time/len(test_years):.4f} сек/год)")
-            print(f"    - Месячных прогнозов: {len(df_out)}, пар с фактом: {len(pairs)}")
-            print(format_forecast_metrics(metrics, padding='    '))
-
             # Сохранение CSV
             df_out = df_out.reindex(columns=FORECAST_COLUMNS).round({'Forecast': 4, 'Fact': 4})
             df_out['Forecast_Mode'] = ANNUAL_FORECAST_MODE
             mark_prediction_source(df_out, dataset_name)
+            models = self._model_metadata(X_all.shape[2], targets.shape[1], epochs, training)
+            timing = ForecastTimings(total_fit_time, total_pred_time).record(len(df_out))
+            timing['device'] = str(self.device)
+            models[LSTM_MODEL_NAME]['timing'] = timing
             save_forecast_result(
                 VAL_CSV_DIR / fname, df_out, source=source, mode=ANNUAL_FORECAST_MODE, target=target_var,
-                evaluation_period=evaluation_period,
-                models=self._model_metadata(X_all.shape[2], targets.shape[1], epochs, training),
+                evaluation_period=evaluation_period, models=models, run_settings=settings,
             )
-
-            model_info = {
-                'Блок': f'Валидация ({split_year}-{final_year})',
-                'Датасет': dataset_name,
-                'Параметр': target_var,
-                'Модель': LSTM_MODEL_NAME,
-            }
-            self.summary_table.append({
-                **model_info,
-                'Fit Time (с)': round(total_fit_time, 4),
-                'Predict Time (с)': round(total_pred_time, 4),
-                'Total Time (с)': round(total_time, 4),
-                'Скорость (зап/с)': round(speed_samples_sec, 2),
-            })
-            self.accuracy_table.extend({**model_info, **row} for row in metrics)
-
-    def print_final_summary(self):
-        """Печать и сохранение сводной таблицы производительности и точности."""
-        print("\n" + "="*115)
-        print("                           СВОДНАЯ ТАБЛИЦА РЕЗУЛЬТАТОВ ИСПЫТАНИЙ LSTM")
-        print("="*115)
-        df_summary = pd.DataFrame(self.summary_table)
-        if not df_summary.empty:
-            print("ПРОИЗВОДИТЕЛЬНОСТЬ")
-            print(df_summary.to_string(index=False))
-            print("\nТОЧНОСТЬ ПРОГНОЗОВ")
-            print(format_forecast_metrics(self.accuracy_table))
-        print("="*115)
+            if not df_out.empty:
+                print_monthly_errors(paired_predictions(df_out))
+            self.add_result(df_out, climatology, block, dataset_name, target_var, LSTM_MODEL_NAME, timing)
 
 
-# ==============================================================================
-# ТОЧКА ВХОДА (MAIN)
-# ==============================================================================
-def main():
+def main(*, force=False):
     # Информация об аппаратном устройстве (только в консоль!)
     if torch.cuda.is_available():
         gpu_name = torch.cuda.get_device_name(0)
@@ -589,21 +570,23 @@ def main():
         engine = LSTMFORECASTENGINE(base_dir=PROJECT_DIR, lookback_window=12)
 
         # 3. Стандартный прогноз на следующий месяц
-        engine.run_standard_forecast(target_year=ANALYSIS_YEAR, dataset_name='METEO_RU')
-        engine.run_standard_forecast(target_year=ANALYSIS_YEAR, dataset_name='CRU_CEDA')
+        engine.run_standard_forecast(target_year=ANALYSIS_YEAR, dataset_name='METEO_RU', force=force)
+        engine.run_standard_forecast(target_year=ANALYSIS_YEAR, dataset_name='CRU_CEDA', force=force)
 
         # 4. Долгосрочная валидация
-        engine.run_validation(split_year=VALIDATION_START_YEAR, dataset_name='METEO_RU', end_year=VALIDATION_END_YEAR)
-        engine.run_validation(split_year=VALIDATION_START_YEAR, dataset_name='CRU_CEDA', end_year=VALIDATION_END_YEAR)
+        engine.run_validation(split_year=VALIDATION_START_YEAR, dataset_name='METEO_RU', end_year=VALIDATION_END_YEAR, force=force)
+        engine.run_validation(split_year=VALIDATION_START_YEAR, dataset_name='CRU_CEDA', end_year=VALIDATION_END_YEAR, force=force)
 
         # 5. Итоговая сводка
         engine.print_final_summary()
 
         t_global_end = time.perf_counter()
-        print(f"\n  [Суммарное время выполнения всех расчетов: {t_global_end - t_global_start:.3f} сек]")
+        print(f"\n  [Время текущего запуска LSTM: {t_global_end - t_global_start:.3f} сек]")
         print(f">>> ВСЕ РАСЧЕТЫ УСПЕШНО ЗАВЕРШЕНЫ! Результаты: {RESULTS_DIR} <<<")
         print(f">>> Отчет сохранен в файл: {REPORT_FILE} <<<\n")
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description='Рассчитывает прогнозы LSTM и собирает отчёт.')
+    parser.add_argument('--force', action='store_true', help='Пересчитать прогнозы и валидацию LSTM.')
+    main(force=parser.parse_args().force)

@@ -185,10 +185,10 @@ def tune_dataset(monthly, dataset_name, source, mode, years, active_records, *, 
     return results
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mode', choices=('both', *FORECAST_MODES), default='both')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     modes = FORECAST_MODES if args.mode == 'both' else (args.mode,)
     path = results_dir(BASE_DIR) / MODEL_PARAMS_FILENAME
     diagnostics_dir = mlp_diagnostics_dir(BASE_DIR) / 'tuning'

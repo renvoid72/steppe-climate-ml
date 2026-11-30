@@ -32,7 +32,7 @@ def training_split(release_date, train_dates, *, horizon_months=1):
     }
 
 
-def save_forecast_result(csv_path, rows, *, source, mode, target, evaluation_period, models):
+def save_forecast_result(csv_path, rows, *, source, mode, target, evaluation_period, models, run_settings=None):
     start, end = evaluation_period
     evaluated_months = {}
     for model_name, predictions in rows.groupby('Model', sort=False):
@@ -50,6 +50,8 @@ def save_forecast_result(csv_path, rows, *, source, mode, target, evaluation_per
         },
         'models': models,
     }
+    if run_settings is not None:
+        metadata['run_settings'] = run_settings
     json_path = csv_path.with_suffix('.json')
     with TemporaryDirectory(dir=csv_path.parent) as directory:
         staging = Path(directory)
@@ -98,3 +100,20 @@ def check_forecast_metadata(csv_path, evaluation_period):
         raise ValueError('изменился запрошенный период оценки')
     if sha256_file(csv_path) != expected_hash:
         raise ValueError('контрольная сумма CSV не совпадает со сведениями о расчёте')
+    return metadata
+
+
+# Переход с #63 на замеры #64 не изменил расчёт прогноза. Пары ограничены
+# точными хешами обеих ревизий для checkout с LF и CRLF. Любое дальнейшее
+# изменение расчётных модулей снова требует пересчёта.
+_TIMING_MIGRATION = {
+    '4eee1f28c3383ec272bc7aa22470154081ff19abe2f36796d24eb4425c4c89b8':
+        '91f78e373debe6c4f33e383dd89ba9cc5f89d5761ac1eea047e8b77cb5fe7665',
+    '4e256391968a18975f2ac49c559870c5fe171a360f806571425b1391341e58a9':
+        '9ddeb71af81c7abef695c3c8aef237f6d3f87b901507e25c2899071ae3ec4361',
+}
+
+
+def compatible_code_hashes(current):
+    previous = _TIMING_MIGRATION.get(current)
+    return (current, previous) if previous else (current,)
