@@ -35,16 +35,16 @@ PROJECT_DIR = Path(__file__).resolve().parent.parent
 RESULTS_DIR = results_dir(PROJECT_DIR)
 EOF_DIR = RESULTS_DIR / "eof_results"
 
-# Добавляем путь к коду, чтобы импортировать BaseVisualizer
+# Добавляем путь к коду для импорта средств построения карт
 sys.path.append(str(PROJECT_DIR / "code"))
 try:
     from modules.visualizer import (
-        BaseVisualizer, MAP_GRID_STEP, interpolate_map, plot_interpolated_map, save_map_images,
+        MapGeography, MAP_GRID_STEP, interpolate_map, plot_interpolated_map, save_map_images,
     )
     HAS_VISUALIZER = True
 except ImportError as e:
     HAS_VISUALIZER = False
-    print(f"ВНИМАНИЕ: Не удалось импортировать BaseVisualizer: {e}")
+    print(f"ВНИМАНИЕ: Не удалось импортировать средства построения карт: {e}")
 
 
 def create_directories():
@@ -62,20 +62,6 @@ def create_directories():
     for folder in folders:
         folder.mkdir(parents=True, exist_ok=True)
     print("   -> Папки успешно созданы.")
-
-
-def cleanup_empty_folders():
-    """Удаляет пустые папки, созданные конструктором BaseVisualizer."""
-    print("\nОчистка пустых папок...")
-    for folder_name in ["plots", "maps"]:
-        folder_path = EOF_DIR / folder_name
-        if folder_path.exists() and folder_path.is_dir():
-            if not any(folder_path.iterdir()):
-                try:
-                    folder_path.rmdir()
-                    print(f"   -> Удалена пустая папка: {folder_path.name}")
-                except Exception as e:
-                    print(f"   ! Не удалось удалить папку {folder_path.name}: {e}")
 
 
 # --- ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ ДЛЯ ИСТОРИЧЕСКОГО АНАЛИЗА ---
@@ -240,14 +226,14 @@ def export_all_components_variance(df, out_path):
 
 # --- ОСНОВНАЯ ЛОГИКА ---
 
-def main(*, inputs=None):
+def main(*, inputs=None, geography=None):
     print(">>> СТАРТ ОБНОВЛЕННОГО МОДУЛЯ ЕОФ (PCA) С СЕЗОНАМИ И ЭКСПОРТОМ <<<\n")
     
     # Шаг 1. Создание папок
     create_directories()
     
-    # Инициализация визуализатора для загрузки гео-основы
-    viz = BaseVisualizer(PROJECT_DIR, RESULTS_DIR, 'eof_results') if HAS_VISUALIZER else None
+    if HAS_VISUALIZER and geography is None:
+        geography = MapGeography(PROJECT_DIR)
 
     # Конфигурация для расчётов ЕОФ по сезонам
     datasets_config = [
@@ -362,7 +348,7 @@ def main(*, inputs=None):
             plt.close()
             
             # Генерация карт пространственных мод
-            if viz is None:
+            if not HAS_VISUALIZER:
                 continue
             png_dir = EOF_DIR / "maps_png" / s_name / item['dir_name'] / item['param']
             tiff_dir = EOF_DIR / "maps_tiff" / s_name / item['dir_name'] / item['param']
@@ -384,7 +370,7 @@ def main(*, inputs=None):
                 eof_num = m + 1
                 vals = loadings[m][located]
                 file_name_base = f"Пространственная_мода_ЕОФ-{eof_num}_{clean_ds}_{item['title_param']}_{s_name}"
-                da = viz.clip_map(interpolate_map(points, vals, grid_lat, grid_lon), file_name_base)
+                da = geography.clip_map(interpolate_map(points, vals, grid_lat, grid_lon), file_name_base)
                 if da is None:
                     continue
 
@@ -394,8 +380,8 @@ def main(*, inputs=None):
                 # Отрисовка карты
                 fig, ax = plt.subplots(figsize=(18, 6))
                 
-                if viz.world_map is not None:
-                    viz.world_map.plot(ax=ax, color='#e0e0e0', edgecolor='white', linewidth=0.2, zorder=0)
+                if geography.world_map is not None:
+                    geography.world_map.plot(ax=ax, color='#e0e0e0', edgecolor='white', linewidth=0.2, zorder=0)
                 
                 im = plot_interpolated_map(ax, da, points, vals, cmap='coolwarm', vmin=vmin, vmax=vmax)
                 ax.grid(True, linestyle=':', alpha=0.4, color='black', linewidth=0.8, zorder=2)
@@ -452,9 +438,6 @@ def main(*, inputs=None):
 
     # Шаг 4. Расчет и экспорт исторических временных серий ЕОФ
     export_historical_eof_series(inputs=inputs)
-    
-    # Шаг 5. Очистка пустых папок
-    cleanup_empty_folders()
     
     print(f"\n>>> РАБОТА ЗАВЕРШЕНА! Все результаты ЕОФ-анализа находятся в: {EOF_DIR} <<<")
 

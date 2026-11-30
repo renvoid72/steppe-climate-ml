@@ -104,8 +104,9 @@ if hidden:
         ], columns=['Date', 'WMO', 'Model', 'Forecast', 'Fact'])
         write_validation(self.output, 'CRU_CEDA', 'Precip', predictions)
 
-        with patch.object(correlation.BaseVisualizer, '_load_geo_data'):
+        with patch('modules.visualizer.MapGeography') as geography:
             analyzer = correlation.CrossCorrelationAnalyzer(self.root, self.output)
+        geography.assert_called_once_with(self.root)
         observations, forecasts = analyzer.load_and_merge_data()
         self.assertEqual(len(observations['DTR']), 4)
         self.assertEqual(len(observations['Precip']), 2)

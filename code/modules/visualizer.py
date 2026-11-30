@@ -102,41 +102,27 @@ def save_map_images(figure, png_path, tiff_path):
     figure.savefig(tiff_path, dpi=300, format='tiff', pil_kwargs={'compression': 'tiff_lzw'})
 
 
-class BaseVisualizer:
-    def __init__(self, base_dir, results_dir, subfolder_name):
-        self.base_dir = Path(base_dir)
-        self.results_dir = Path(results_dir)
-        self.work_dir = self.results_dir / subfolder_name
-        self.csv_dir = self.work_dir / "csv_data"
-        
-        # Папки выхода
-        self.out_plots = self.work_dir / "plots"
-        self.out_maps_nc = self.work_dir / "maps"
-        self.out_maps_png = self.work_dir / "maps_png"
-        self.out_maps_tiff = self.work_dir / "maps_tiff" # Карты TIFF (300 dpi)
-        
-        for p in [self.out_plots, self.out_maps_nc, self.out_maps_png, self.out_maps_tiff]:
-            p.mkdir(parents=True, exist_ok=True)
-            
-        print(f"[{subfolder_name}] Инициализация визуализатора...")
-        
+class MapGeography:
+    """Границы стран и степная маска для построения карт."""
+
+    def __init__(self, base_dir):
         self.mask = None
         self._mask_error = 'степная маска недоступна'
         self.world_map = None
-        self._load_geo_data()
+        self._load_geo_data(Path(base_dir))
 
-    def _load_geo_data(self):
+    def _load_geo_data(self, base_dir):
         if not HAS_GEO:
             self._mask_error = 'недоступны GeoPandas, Shapely или rioxarray'
             return
         
-        shapefile = self.base_dir / "maps_countries" / "ne_10m_admin_0_countries.shp"
+        shapefile = base_dir / "maps_countries" / "ne_10m_admin_0_countries.shp"
         if not shapefile.exists(): 
-            shapefile = self.base_dir / "maps" / "ne_10m_admin_0_countries.shp"
+            shapefile = base_dir / "maps" / "ne_10m_admin_0_countries.shp"
         
-        eco_file = self.base_dir / "maps_ecoregions" / "Ecoregions2017.shp"
+        eco_file = base_dir / "maps_ecoregions" / "Ecoregions2017.shp"
         if not eco_file.exists():
-            eco_file = self.base_dir / "maps" / "Ecoregions2017.shp"
+            eco_file = base_dir / "maps" / "Ecoregions2017.shp"
 
         try:
             if not shapefile.is_file():
@@ -165,6 +151,25 @@ class BaseVisualizer:
         except Exception as error:
             logger.warning('Карта %s пропущена. Ошибка обрезки по степной маске: %s', filename, error)
             return None
+
+
+class BaseVisualizer:
+    def __init__(self, base_dir, results_dir, subfolder_name, *, geography=None):
+        self.base_dir = Path(base_dir)
+        self.results_dir = Path(results_dir)
+        self.work_dir = self.results_dir / subfolder_name
+        self.csv_dir = self.work_dir / "csv_data"
+
+        self.out_plots = self.work_dir / "plots"
+        self.out_maps_nc = self.work_dir / "maps"
+        self.out_maps_png = self.work_dir / "maps_png"
+        self.out_maps_tiff = self.work_dir / "maps_tiff"
+
+        for folder in (self.out_plots, self.out_maps_nc, self.out_maps_png, self.out_maps_tiff):
+            folder.mkdir(parents=True, exist_ok=True)
+
+        print(f"[{subfolder_name}] Инициализация визуализатора...")
+        self.geography = MapGeography(self.base_dir) if geography is None else geography
 
     @staticmethod
     def _read_map_csv(path, dataset, reader):
@@ -269,7 +274,7 @@ class BaseVisualizer:
             )
             if vmin is not None:
                 da = da.clip(min=vmin, max=vmax)
-            da = self.clip_map(da, filename_base)
+            da = self.geography.clip_map(da, filename_base)
             if da is None:
                 return
             da.attrs.update(interpolation='cubic', grid_step_degrees=MAP_GRID_STEP)
@@ -280,8 +285,9 @@ class BaseVisualizer:
             
             # А. ФОН: Серый материк + Белые границы (ОЧЕНЬ ТОНКИЕ)
             # zorder=0 (самый низ)
-            if self.world_map is not None:
-                self.world_map.plot(ax=ax, 
+            world_map = self.geography.world_map
+            if world_map is not None:
+                world_map.plot(ax=ax,
                                   color='#e0e0e0',       # Светло-серый
                                   edgecolor='white',     # Белые границы
                                   linewidth=0.2,         # <=== ЕЩЕ ТОНЬШЕ
@@ -341,15 +347,8 @@ class BaseVisualizer:
             fig.tight_layout(rect=(0, 0.05, 1, 0.95))
             self._annotate_pair_counts(ax, metrics_df)
             
-            # 1. Сохраняем PNG (обычное качество)
-            plt.savefig(self.out_maps_png / f"{filename_base}.png", dpi=200)
-            
-            # 2. Сохраняем TIFF (300 DPI для куратора)
-            plt.savefig(
-                self.out_maps_tiff / f"{filename_base}.tif", 
-                dpi=300, 
-                format='tiff', 
-                pil_kwargs={'compression': 'tiff_lzw'}
+            save_map_images(
+                fig, self.out_maps_png / f"{filename_base}.png", self.out_maps_tiff / f"{filename_base}.tif",
             )
             
         except Exception:
@@ -384,8 +383,8 @@ class BaseVisualizer:
 
 # Классы-наследники
 class StandardForecastVisualizer(BaseVisualizer):
-    def __init__(self, base_dir, results_dir):
-        super().__init__(base_dir, results_dir, "standard_forecast")
+    def __init__(self, base_dir, results_dir, *, geography=None):
+        super().__init__(base_dir, results_dir, "standard_forecast", geography=geography)
 
     def _plot_season_maps(self, rows, dataset, var, season, period, title):
         for model, forecasts in rows.groupby('Model', sort=False):
@@ -456,8 +455,8 @@ class StandardForecastVisualizer(BaseVisualizer):
                 logger.exception('Ошибка построения графиков и карт по CSV %s', path)
 
 class ValidationVisualizer(BaseVisualizer):
-    def __init__(self, base_dir, results_dir):
-        super().__init__(base_dir, results_dir, "validation_results")
+    def __init__(self, base_dir, results_dir, *, geography=None):
+        super().__init__(base_dir, results_dir, "validation_results", geography=geography)
 
     def run(self, start_year=VALIDATION_START_YEAR, end_year=VALIDATION_END_YEAR, *, end_year_by_dataset=None):
         print("\n--- [Viz] Прямой прогноз на 12 месяцев (Карты за весь период оценки) ---")

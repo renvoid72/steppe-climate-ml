@@ -197,7 +197,7 @@ class ForecastMapTest(unittest.TestCase):
                 self.assertLogs('modules.visualizer', level='WARNING') as messages,
             ):
                 save('missing_mask')
-                visualizer.mask = gpd.GeoSeries([box(39, 49, 42, 52)], crs='EPSG:4326')
+                visualizer.geography.mask = gpd.GeoSeries([box(39, 49, 42, 52)], crs='EPSG:4326')
                 with patch.object(RasterArray, 'clip', side_effect=ValueError('invalid geometry')):
                     save('failed_clip')
                 save('sparse_stations')
@@ -326,7 +326,7 @@ class ForecastMapTest(unittest.TestCase):
         for visualizer_class, filename, year, prefix in cases:
             with self.subTest(mode=visualizer_class.__name__), TemporaryDirectory() as output:
                 visualizer = visualizer_class(output, output)
-                visualizer.mask = gpd.GeoSeries([box(39, 49, 43.5, 53)], crs='EPSG:4326')
+                visualizer.geography.mask = gpd.GeoSeries([box(39, 49, 43.5, 53)], crs='EPSG:4326')
                 visualizer.csv_dir.mkdir()
                 dates = pd.to_datetime(records[['Month']].assign(Year=year, Day=1))
                 records.assign(Date=dates).to_csv(visualizer.csv_dir / filename, index=False)
@@ -368,8 +368,11 @@ class ForecastMapTest(unittest.TestCase):
                     stem = f'{prefix}_{metric}'
                     with Image.open(visualizer.out_maps_png / f'{stem}.png') as png:
                         self.assertEqual(png.format, 'PNG')
+                        self.assertAlmostEqual(png.info['dpi'][0], 200, places=1)
                     with Image.open(visualizer.out_maps_tiff / f'{stem}.tif') as tiff:
                         self.assertEqual(tiff.format, 'TIFF')
+                        self.assertEqual(tiff.info['dpi'], (300, 300))
+                        self.assertEqual(tiff.info['compression'], 'tiff_lzw')
                     seasonal_pearson = metric == 'Correlation' and year == 2024
                     for ext in ('png', 'tif'):
                         counts, unscored, text, xlabel, has_fill, colored = rendered[f'{stem}.{ext}']

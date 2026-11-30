@@ -36,16 +36,16 @@ ANALYTICS_DIR = RESULTS_DIR / "analytics_reports"
 FORECAST_MODELS = ('Random Forest', 'K-Neighbors', 'MLP Neural Network')
 FORECAST_VALUE_COLUMNS = ['Fact', *FORECAST_MODELS]
 
-# Добавляем путь к коду в sys.path, чтобы импортировать BaseVisualizer
+# Добавляем путь к коду для импорта средств построения карт
 sys.path.append(str(PROJECT_DIR / "code"))
 try:
     from modules.visualizer import (
-        BaseVisualizer, MAP_GRID_STEP, interpolate_map, plot_interpolated_map, save_map_images,
+        MapGeography, MAP_GRID_STEP, interpolate_map, plot_interpolated_map, save_map_images,
     )
     HAS_VISUALIZER = True
 except ImportError as e:
     HAS_VISUALIZER = False
-    print(f"ВНИМАНИЕ: Не удалось импортировать BaseVisualizer: {e}")
+    print(f"ВНИМАНИЕ: Не удалось импортировать средства построения карт: {e}")
 
 # --- СЛОВАРИ ПЕРЕВОДА ДЛЯ КАРТ ---
 RU_MONTHS = {
@@ -314,7 +314,7 @@ def calculate_and_save_metrics(raw_datasets, fact_datasets):
     print(f"   -> Метрики точности сохранены в: {output_path.name}")
 
 
-def generate_map_atlas(dataset_info):
+def generate_map_atlas(dataset_info, *, geography=None):
     """Генерирует атлас за последний год долгосрочной валидации."""
     print(f"5. Запуск генерации атласа карт за {VALIDATION_END_YEAR} год...")
     
@@ -322,9 +322,9 @@ def generate_map_atlas(dataset_info):
         print("ОШИБКА: Визуализатор не найден. Пропуск карт.")
         return
 
-    # Загружаем базовую гео-основу через BaseVisualizer (чтобы не читать файлы каждый раз)
-    viz = BaseVisualizer(base_dir=PROJECT_DIR, results_dir=RESULTS_DIR, subfolder_name="analytics_reports")
-    world_map = viz.world_map
+    if geography is None:
+        geography = MapGeography(PROJECT_DIR)
+    world_map = geography.world_map
 
     total_maps = 0
 
@@ -386,7 +386,7 @@ def generate_map_atlas(dataset_info):
                 if var == 'Precip':
                     da = da.clip(min=0)
                 filename = f'{ru_dataset_name}_{ru_var_title}_{RU_MODELS_FILE[m]}_{slice_name}_{VALIDATION_END_YEAR}'
-                da = viz.clip_map(da, filename)
+                da = geography.clip_map(da, filename)
                 if da is not None:
                     maps[m] = (filename, da, vals)
 
@@ -445,21 +445,7 @@ def generate_map_atlas(dataset_info):
     print(f"\n   -> Атлас сгенерирован! Создано {total_maps} карт в форматах PNG и TIFF.")
 
 
-def cleanup_empty_folders():
-    """Удаляет пустые папки maps и plots, созданные конструктором BaseVisualizer."""
-    print("\n6. Очистка пустых папок...")
-    for folder_name in ["plots", "maps"]:
-        folder_path = ANALYTICS_DIR / folder_name
-        if folder_path.exists() and folder_path.is_dir():
-            if not any(folder_path.iterdir()):
-                try:
-                    folder_path.rmdir()
-                    print(f"   -> Удалена пустая папка: {folder_path.name}")
-                except Exception as e:
-                    print(f"   ! Не удалось удалить папку {folder_path.name}: {e}")
-
-
-def main(*, inputs=None):
+def main(*, inputs=None, geography=None):
     print(">>> СТАРТ РАБОТЫ АНАЛИТИЧЕСКОГО МОДУЛЯ <<<\n")
     
     # Шаг 1. Папки
@@ -528,10 +514,7 @@ def main(*, inputs=None):
     
     # Шаг 5. Атлас карт
     print()
-    generate_map_atlas(dataset_info)
-    
-    # Шаг 6. Очистка пустых папок
-    cleanup_empty_folders()
+    generate_map_atlas(dataset_info, geography=geography)
     
     print(f"\n>>> РАБОТА ЗАВЕРШЕНА! Отчеты и атлас находятся в: {ANALYTICS_DIR} <<<")
 
