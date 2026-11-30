@@ -137,9 +137,11 @@ def select_parameters(splits, target_var, model_name, candidates, *, fit_with_di
     }
 
 
-def tuning_data_source(base_dir, dataset_name):
+def tuning_data_source(base_dir, dataset_name, *, snapshot=None):
     if dataset_name == 'CRU_CEDA':
         return {'version': CRU_SOURCE_VERSION}
+    if snapshot is not None:
+        return {'sha256': {Path(path).name: digest for path, digest in snapshot['files_sha256'].items()}}
     checksums = {}
     for path in forecast_input_files(base_dir, dataset_name):
         with path.open('rb') as source:
@@ -185,7 +187,7 @@ def tune_dataset(monthly, dataset_name, source, mode, years, active_records, *, 
     return results
 
 
-def main(argv=None):
+def main(argv=None, *, inputs=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mode', choices=('both', *FORECAST_MODES), default='both')
     args = parser.parse_args(argv)
@@ -195,10 +197,13 @@ def main(argv=None):
     active_records = read_model_parameters(path)
     updates = {}
     for dataset_name in BEST_PARAMS:
-        monthly = load_forecast_data(BASE_DIR, dataset_name)
+        if inputs is None:
+            monthly, snapshot = load_forecast_data(BASE_DIR, dataset_name), None
+        else:
+            monthly, snapshot = inputs.forecast_snapshot(dataset_name)
         if monthly.empty:
             parser.exit(1, f'Нет рабочих данных для {dataset_name}. Проверьте подготовку данных по README.\n')
-        source = tuning_data_source(BASE_DIR, dataset_name)
+        source = tuning_data_source(BASE_DIR, dataset_name, snapshot=snapshot)
         for mode in modes:
             years = TUNING_YEARS[mode]
             updates.update(tune_dataset(

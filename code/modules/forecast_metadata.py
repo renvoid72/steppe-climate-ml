@@ -114,6 +114,28 @@ _TIMING_MIGRATION = {
 }
 
 
+# Переиспользование входов и масштабированных выборок (#67) сохраняет прогнозы.
+# Совместимость ограничена проверенными переходами для LF и CRLF.
+_INPUT_REUSE_MIGRATION = {
+    'd73787c4f74ca9ba6dd23e50b48333b8c5d903254d4dd44f5dde53705594718f':
+        '4eee1f28c3383ec272bc7aa22470154081ff19abe2f36796d24eb4425c4c89b8',
+    '7fa5cce808457c417054af15a9cc7c1464f7767e65881d4e507992bc94acbf6f':
+        '4e256391968a18975f2ac49c559870c5fe171a360f806571425b1391341e58a9',
+    '732d15eed3dbe93f7f7b6beed940e6c63d32b76baf9e69f0e66a16b26b651a1c':
+        'bc5a0c483aa1fa389c30e77ceb1f74df3ae58ef74069ac2dafaf0c20a8fa82e9',
+    'c0cd2230d37500dd1bdf1bf2e615e4e76b4eab40da1c4ae6cce1397f5e69658f':
+        'c90abeb4b85f578d580e02d1b8d0137c6abe2fb9ed0ad53972a55de50a9c1eba',
+}
+
+
 def compatible_code_hashes(current):
-    previous = _TIMING_MIGRATION.get(current)
-    return (current, previous) if previous else (current,)
+    previous = _INPUT_REUSE_MIGRATION.get(current)
+    original = _TIMING_MIGRATION.get(previous or current)
+    return tuple(digest for digest in (current, previous, original) if digest is not None)
+
+
+def same_forecast_settings(saved, current, code_key):
+    if not isinstance(saved, dict):
+        return False
+    saved_hash = saved.get(code_key)
+    return saved_hash in compatible_code_hashes(current[code_key]) and saved == {**current, code_key: saved_hash}

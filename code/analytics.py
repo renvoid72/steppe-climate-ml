@@ -183,16 +183,17 @@ def generate_excel_reports(dataset_info):
     print("   -> Отчеты Excel успешно сохранены.")
 
 
-def load_full_fact_data():
+def load_full_fact_data(*, inputs=None):
     """Загружает фактические данные METEO_RU и CRU до общего расчётного года включительно."""
     print("3.1. Загрузка полнопериодных фактических данных...")
     fact_datasets = {}
 
     # 1. Метеостанции РФ
     meteo_txt, coords_txt = meteo_input_files(PROJECT_DIR)
-    if meteo_txt.exists() and coords_txt.exists():
+    if inputs is not None or (meteo_txt.exists() and coords_txt.exists()):
         print(f"   Загрузка фактических данных METEO_RU (1960-{ANALYSIS_YEAR} гг.)...")
-        df_meteo_monthly = load_monthly_meteo(meteo_txt, coords_txt)
+        df_meteo_monthly = (load_monthly_meteo(meteo_txt, coords_txt) if inputs is None
+                            else inputs.raw('METEO_RU')[0])
         df_meteo_monthly = df_meteo_monthly.loc[df_meteo_monthly['Year'] <= ANALYSIS_YEAR].copy()
         df_meteo_monthly['Region'] = df_meteo_monthly['Longitude'].apply(get_macroregion)
         fact_datasets['METEO_RU'] = df_meteo_monthly
@@ -201,9 +202,9 @@ def load_full_fact_data():
 
     # 2. CRU CEDA
     cru_csv = cru_csv_path(PROJECT_DIR)
-    if cru_csv.exists():
+    if inputs is not None or cru_csv.exists():
         print(f"   Загрузка фактических данных CRU TS {CRU_VERSION} (1901-{ANALYSIS_YEAR} гг.)...")
-        df_cru = load_monthly_cru(cru_csv)
+        df_cru = load_monthly_cru(cru_csv) if inputs is None else inputs.raw('CRU_CEDA')[0]
         df_cru = df_cru.loc[df_cru['Year'] <= ANALYSIS_YEAR].copy()
         df_cru['Region'] = df_cru['Longitude'].apply(get_macroregion)
         fact_datasets['CRU_CEDA'] = df_cru
@@ -458,7 +459,7 @@ def cleanup_empty_folders():
                     print(f"   ! Не удалось удалить папку {folder_path.name}: {e}")
 
 
-def main():
+def main(*, inputs=None):
     print(">>> СТАРТ РАБОТЫ АНАЛИТИЧЕСКОГО МОДУЛЯ <<<\n")
     
     # Шаг 1. Папки
@@ -517,7 +518,7 @@ def main():
     
     # Шаг 3.1 и 3.2. Отчеты Excel только с фактическими данными за весь доступный период
     print()
-    fact_datasets = load_full_fact_data()
+    fact_datasets = load_full_fact_data(inputs=inputs)
     if fact_datasets:
         generate_fact_only_excel_reports(fact_datasets)
     

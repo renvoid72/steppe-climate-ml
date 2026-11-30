@@ -28,7 +28,9 @@ from modules.cru_loader import load_monthly_cru
 from modules.forecast_engine import (
     ForecastTimings, files_digest, load_forecast_input_snapshot, mark_prediction_source, prepare_monthly_forecast_data,
 )
-from modules.forecast_metadata import check_forecast_metadata, input_file_state, save_forecast_result, training_split
+from modules.forecast_metadata import (
+    check_forecast_metadata, input_file_state, same_forecast_settings, save_forecast_result, training_split,
+)
 from modules.forecast_metrics import (
     paired_predictions, station_month_climatology,
 )
@@ -111,8 +113,9 @@ class ClimateLSTM(nn.Module):
 # ОСНОВНОЙ ДВИЖОК ОБУЧЕНИЯ И ПРОГНОЗИРОВАНИЯ LSTM
 # ==============================================================================
 class LSTMFORECASTENGINE(ForecastSummary):
-    def __init__(self, base_dir=PROJECT_DIR, lookback_window=12):
+    def __init__(self, base_dir=PROJECT_DIR, lookback_window=12, *, inputs=None):
         self.base_dir = Path(base_dir)
+        self.inputs = inputs
         self.lookback = lookback_window # 12 месяцев истории
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         super().__init__()
@@ -143,6 +146,9 @@ class LSTMFORECASTENGINE(ForecastSummary):
 
     def _load_input_snapshot(self, dataset_name):
         try:
+            if self.inputs is not None:
+                rows, source = self.inputs.forecast_snapshot(dataset_name)
+                return rows.sort_values(['WMO', 'Date']).reset_index(drop=True), source
             return load_forecast_input_snapshot(self.base_dir, dataset_name, self.load_data)
         except FileNotFoundError as error:
             print(f'  ОШИБКА: Не найден файл {error.filename}')
@@ -337,7 +343,7 @@ class LSTMFORECASTENGINE(ForecastSummary):
         try:
             initial = input_file_state((path,))
             metadata = check_forecast_metadata(path, period)
-            if (metadata.get('run_settings') != settings or metadata['source'] != source
+            if (not same_forecast_settings(metadata.get('run_settings'), settings, 'code_hash') or metadata['source'] != source
                     or metadata['forecast_mode'] != mode or metadata['target'] != target):
                 raise ValueError('изменились условия расчёта')
             rows = pd.read_csv(path)
@@ -540,7 +546,7 @@ class LSTMFORECASTENGINE(ForecastSummary):
             self.add_result(df_out, climatology, block, dataset_name, target_var, LSTM_MODEL_NAME, timing)
 
 
-def main(*, force=False):
+def main(*, force=False, inputs=None):
     # Информация об аппаратном устройстве (только в консоль!)
     if torch.cuda.is_available():
         gpu_name = torch.cuda.get_device_name(0)
@@ -567,7 +573,7 @@ def main(*, force=False):
         ensure_cru_csv(PROJECT_DIR)
 
         # 2. Инициализация движка
-        engine = LSTMFORECASTENGINE(base_dir=PROJECT_DIR, lookback_window=12)
+        engine = LSTMFORECASTENGINE(base_dir=PROJECT_DIR, lookback_window=12, inputs=inputs)
 
         # 3. Стандартный прогноз на следующий месяц
         engine.run_standard_forecast(target_year=ANALYSIS_YEAR, dataset_name='METEO_RU', force=force)

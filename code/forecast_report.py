@@ -20,8 +20,8 @@ class ForecastReporter(ForecastSummary):
         self.standard = StandardForecaster(base_dir, root_output_dir)
         self.validator = LongTermValidator(base_dir, root_output_dir)
 
-    def run(self, dataset, year, start_year, end_year):
-        monthly, hashes, _ = self.standard._load_data_and_hashes(dataset)
+    def run(self, dataset, year, start_year, end_year, *, inputs=None):
+        monthly, hashes, _ = self.standard._load_data_and_hashes(dataset, inputs=inputs)
         if monthly.empty:
             raise ValueError(f'{dataset}: отсутствуют исходные данные для отчёта.')
         final_year = min(end_year, monthly['Year'].max())
@@ -48,12 +48,12 @@ class ForecastReporter(ForecastSummary):
                     self.add_result(predictions, normals, block, dataset, target, model, timing)
 
 
-def main():
+def main(*, inputs=None):
     output = results_dir(PROJECT_DIR)
     reporter = ForecastReporter(PROJECT_DIR, output)
     with DualLogger(output / 'forecast_report.txt'):
         for dataset in ('METEO_RU', 'CRU_CEDA'):
-            reporter.run(dataset, ANALYSIS_YEAR, VALIDATION_START_YEAR, VALIDATION_END_YEAR)
+            reporter.run(dataset, ANALYSIS_YEAR, VALIDATION_START_YEAR, VALIDATION_END_YEAR, inputs=inputs)
         reporter.print_final_summary()
 
 
