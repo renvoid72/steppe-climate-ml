@@ -237,6 +237,8 @@ class LSTMCalendarWindowsTest(unittest.TestCase):
             'DTR': 8.0, 'Precip': 20.0,
         }).to_csv(cru, index=False)
         engine = lstm.LSTMFORECASTENGINE(base_dir=output)
+        engine.device = lstm.torch.device('cuda')
+        metadata_path = output / 'Validation_CRU_CEDA_DTR_2024-2024.json'
 
         def predict(_model, _feature_scaler, _target_scaler, features, _variable):
             return np.ones((len(features), 12), dtype=np.float32)
@@ -245,18 +247,31 @@ class LSTMCalendarWindowsTest(unittest.TestCase):
             patch.object(lstm, 'VAL_CSV_DIR', output),
             patch.object(engine, '_train_lstm_model', return_value=(None, None, None)) as train,
             patch.object(engine, '_predict_lstm', side_effect=predict),
+            patch.object(engine, '_timestamp', return_value=0.0),
+            patch.object(lstm.torch.cuda, 'get_device_name', return_value='Test GPU'),
+            lstm.torch.backends.cudnn.flags(enabled=True),
             redirect_stdout(StringIO()),
         ):
             engine.run_validation(2024, 'CRU_CEDA', end_year=2025)
             previous_calls = train.call_count
+            self.assertGreater(previous_calls, 0)
+            initial_metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
+            self.assertTrue(initial_metadata['run_settings']['cudnn_enabled'])
             engine.run_validation(2024, 'CRU_CEDA', end_year=2025)
             self.assertEqual(train.call_count, previous_calls)
-            engine.run_validation(2024, 'CRU_CEDA', end_year=2025, force=True)
-            self.assertEqual(train.call_count, 2 * previous_calls)
+            with lstm.torch.backends.cudnn.flags(enabled=False):
+                engine.run_validation(2024, 'CRU_CEDA', end_year=2025)
+                self.assertEqual(train.call_count, 2 * previous_calls)
+                engine.run_validation(2024, 'CRU_CEDA', end_year=2025)
+                self.assertEqual(train.call_count, 2 * previous_calls)
+                engine.run_validation(2024, 'CRU_CEDA', end_year=2025, force=True)
+                self.assertEqual(train.call_count, 3 * previous_calls)
 
-        metadata = json.loads((output / 'Validation_CRU_CEDA_DTR_2024-2024.json').read_text(encoding='utf-8'))
+        metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
         model = metadata['models'][lstm.LSTM_MODEL_NAME]
         self.assertEqual(metadata['forecast_mode'], 'direct_annual')
+        self.assertEqual(metadata['run_settings']['device'], 'cuda')
+        self.assertFalse(metadata['run_settings']['cudnn_enabled'])
         self.assertEqual(metadata['evaluation']['requested_end_month'], '2025-12')
         self.assertEqual(metadata['evaluation']['months_with_pairs_by_model'][lstm.LSTM_MODEL_NAME], [
             f'2024-{month:02d}' for month in range(1, 13) if month != 6

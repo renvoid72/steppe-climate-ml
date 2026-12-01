@@ -17,7 +17,7 @@ def cru_csv_path(base_dir):
 
 
 def results_dir(base_dir):
-    return base_dir / 'output011_modules'
+    return base_dir / 'output'
 
 
 def mlp_diagnostics_dir(base_dir):

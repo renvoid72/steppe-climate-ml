@@ -57,7 +57,7 @@ class TuningTest(TestCase):
         annual_record = {'parameters': {'n_neighbors': 5}, 'selection': 'tuning', 'years': [1989]}
         with TemporaryDirectory() as temp:
             base_dir = Path(temp)
-            path = base_dir / 'output011_modules' / MODEL_PARAMS_FILENAME
+            path = base_dir / 'output' / MODEL_PARAMS_FILENAME
             save_model_parameters(path, {
                 (MONTHLY_FORECAST_MODE, dataset, target, model): old_record,
                 (ANNUAL_FORECAST_MODE, dataset, target, model): annual_record,
@@ -122,7 +122,7 @@ class TuningTest(TestCase):
 class MlpDiagnosticsTest(TestCase):
     def setUp(self):
         self.base_dir = Path(self.enterContext(TemporaryDirectory()))
-        self.output = self.base_dir / 'output011_modules'
+        self.output = self.base_dir / 'output'
         self.diagnostics = self.base_dir / 'diagnostics' / 'mlp'
         self.source = monthly_data(1985, 1989)
         cru = cru_csv_path(self.base_dir)

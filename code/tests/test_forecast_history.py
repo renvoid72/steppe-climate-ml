@@ -593,7 +593,9 @@ class ForecastCacheFreshnessTest(unittest.TestCase):
             output.seek(0)
             (self.base / main.MODEL_PARAMS_FILENAME).touch()
             main.main(['--force'])
-            stages.assert_called_with(force=True, inputs=ANY, build_station_map=True, geography=ANY, validation=ANY)
+            stages.assert_called_with(
+                force=True, inputs=ANY, build_station_map=True, geography=ANY, validation=ANY, lstm_no_cudnn=False,
+            )
             tune.assert_called_once_with([], inputs=ANY)
             self.assertIsNot(tune.call_args.kwargs['inputs'], stages.call_args.kwargs['inputs'])
             self.assertEqual(

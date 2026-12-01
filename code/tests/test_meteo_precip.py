@@ -67,7 +67,7 @@ class MeteoPrecipitationTest(unittest.TestCase):
                                    ValidationVisualizer=DEFAULT, MapGeography=DEFAULT) as scenario,
                     patch.object(main, 'SteppeClimateLoader', return_value=self.loader),
                     patch('modules.tuning_lab.main'),
-                    patch('lstm.main'),
+                    patch('lstm.main') as run_lstm,
                     patch('forecast_report.main'),
                     patch('analytics.main') as atlas,
                     patch('eof.main') as eof,
@@ -76,11 +76,13 @@ class MeteoPrecipitationTest(unittest.TestCase):
                                    step_3_download_data=DEFAULT, step_4_save=DEFAULT, step_5_visualize=DEFAULT)
                     as steps,
                 ):
-                    main.main([])
+                    main.main(['--lstm-no-cudnn'] if prepared else [])
 
                 steps['step_1_create_mask'].assert_called_once_with()
                 steps['step_5_visualize'].assert_called_once_with()
                 self.assertEqual(steps['step_3_download_data'].call_count, int(not prepared))
+                run_lstm.assert_called_once()
+                self.assertIs(run_lstm.call_args.kwargs['no_cudnn'], prepared)
                 scenario['MapGeography'].assert_called_once_with(self.base_dir)
                 geography = scenario['MapGeography'].return_value
                 for stage in (scenario['StandardForecastVisualizer'], scenario['ValidationVisualizer'],
