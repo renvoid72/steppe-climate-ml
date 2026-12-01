@@ -23,6 +23,11 @@ def main(argv=None):
     parser.add_argument('--force', action='store_true', help='Пересчитать прогнозы и валидацию при наличии готовых CSV.')
     parser.add_argument('--retune', action='store_true', help='Повторить подбор параметров RF, KNN и MLP.')
     parser.add_argument('--station-map', action='store_true', help='Пересобрать карту станций по сохранённым координатам.')
+    cudnn_options = parser.add_mutually_exclusive_group()
+    cudnn_options.add_argument('--lstm-no-cudnn', action='store_true', help='Отключить cuDNN для LSTM на CUDA.')
+    cudnn_options.add_argument('--lstm-cudnn', dest='lstm_no_cudnn', action='store_false',
+                               help='Использовать штатную настройку cuDNN для LSTM на CUDA.')
+    parser.set_defaults(lstm_no_cudnn=sys.platform == 'win32')
     args = parser.parse_args(argv)
 
     if args.station_map:
@@ -84,18 +89,19 @@ def main(argv=None):
 
     run_additional_stages(
         force=args.force, inputs=inputs, build_station_map=meteo_ready, geography=geography, validation=validation,
+        lstm_no_cudnn=args.lstm_no_cudnn,
     )
 
     print(f"\n>>> ГОТОВО! Все результаты в папке: {RESULTS_DIR} <<<")
 
-def run_additional_stages(*, force, inputs, build_station_map, geography, validation):
+def run_additional_stages(*, force, inputs, build_station_map, geography, validation, lstm_no_cudnn):
     import analytics
     import cross_correlation
     import eof
     import forecast_report
     import lstm
 
-    lstm.main(force=force, inputs=inputs)
+    lstm.main(force=force, inputs=inputs, no_cudnn=lstm_no_cudnn)
     forecast_report.main(inputs=inputs, validation=validation)
     if build_station_map:
         SteppeClimateLoader(PROJECT_DIR).render_saved_station_map()

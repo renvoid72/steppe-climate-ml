@@ -12,6 +12,7 @@ import sys
 import argparse
 import os
 import time
+from contextlib import nullcontext
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -332,7 +333,8 @@ class LSTMFORECASTENGINE(ForecastSummary):
 
     def _run_settings(self, epochs):
         settings = {'code_hash': LSTM_CODE_HASH, 'torch': str(torch.__version__),
-                    'device': str(self.device), 'lookback': self.lookback, 'epochs': epochs}
+                    'device': str(self.device), 'lookback': self.lookback, 'epochs': epochs,
+                    'cudnn_enabled': self.device.type == 'cuda' and torch.backends.cudnn.enabled}
         if self.device.type == 'cuda':
             settings['gpu'] = torch.cuda.get_device_name(self.device)
         return settings
@@ -546,20 +548,22 @@ class LSTMFORECASTENGINE(ForecastSummary):
             self.add_result(df_out, climatology, block, dataset_name, target_var, LSTM_MODEL_NAME, timing)
 
 
-def main(*, force=False, inputs=None):
-    # Информация об аппаратном устройстве (только в консоль!)
-    if torch.cuda.is_available():
+def main(*, force=False, inputs=None, no_cudnn=False):
+    cuda_available = torch.cuda.is_available()
+    if cuda_available:
         gpu_name = torch.cuda.get_device_name(0)
         device_info = f"CUDA (GPU: {gpu_name})"
     else:
         cpu_count = os.cpu_count()
         device_info = f"CPU ({cpu_count} ядер/потоков)"
 
-    sys.stdout.write(f"\n>>> [ИНФОРМАЦИЯ О СИСТЕМЕ] Вычисления выполняются на устройстве: {device_info} <<<\n\n")
-    sys.stdout.flush()
-
-    with DualLogger(REPORT_FILE):
+    backend = torch.backends.cudnn.flags(enabled=False) if cuda_available and no_cudnn else nullcontext()
+    with backend, DualLogger(REPORT_FILE):
         t_global_start = time.perf_counter()
+
+        print(f"\n>>> [ИНФОРМАЦИЯ О СИСТЕМЕ] Вычисления выполняются на устройстве: {device_info} <<<\n")
+        if cuda_available:
+            print('cuDNN включён.' if torch.backends.cudnn.enabled else 'cuDNN отключён.')
 
         print("="*100)
         print("      ОТЧЕТ ПО ВРЕМЕНИ ОБУЧЕНИЯ, СКОРОСТИ ВЫЧИСЛЕНИЙ И ТОЧНОСТИ МОДЕЛЕЙ ПРОГНОЗИРОВАНИЯ (LSTM)")
@@ -595,4 +599,6 @@ def main(*, force=False, inputs=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Рассчитывает прогнозы LSTM и собирает отчёт.')
     parser.add_argument('--force', action='store_true', help='Пересчитать прогнозы и валидацию LSTM.')
-    main(force=parser.parse_args().force)
+    parser.add_argument('--no-cudnn', action='store_true', help='Использовать CUDA с отключённым cuDNN.')
+    args = parser.parse_args()
+    main(force=args.force, no_cudnn=args.no_cudnn)
