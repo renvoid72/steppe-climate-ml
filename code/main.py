@@ -23,7 +23,11 @@ def main(argv=None):
     parser.add_argument('--force', action='store_true', help='Пересчитать прогнозы и валидацию при наличии готовых CSV.')
     parser.add_argument('--retune', action='store_true', help='Повторить подбор параметров RF, KNN и MLP.')
     parser.add_argument('--station-map', action='store_true', help='Пересобрать карту станций по сохранённым координатам.')
-    parser.add_argument('--lstm-no-cudnn', action='store_true', help='Запустить LSTM на CUDA с отключённым cuDNN.')
+    cudnn_options = parser.add_mutually_exclusive_group()
+    cudnn_options.add_argument('--lstm-no-cudnn', action='store_true', help='Отключить cuDNN для LSTM на CUDA.')
+    cudnn_options.add_argument('--lstm-cudnn', dest='lstm_no_cudnn', action='store_false',
+                               help='Использовать штатную настройку cuDNN для LSTM на CUDA.')
+    parser.set_defaults(lstm_no_cudnn=sys.platform == 'win32')
     args = parser.parse_args(argv)
 
     if args.station_map:

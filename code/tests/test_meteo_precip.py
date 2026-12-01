@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import DEFAULT, patch
 
 import pandas as pd
@@ -54,8 +55,14 @@ class MeteoPrecipitationTest(unittest.TestCase):
     def test_full_run_builds_station_map_once_and_shares_map_geography(self):
         import main
 
-        for prepared in (False, True):
-            with self.subTest(prepared=prepared):
+        cases = (
+            (False, 'win32', [], True),
+            (True, 'linux', [], False),
+            (True, 'win32', ['--lstm-cudnn'], False),
+            (True, 'linux', ['--lstm-no-cudnn'], True),
+        )
+        for prepared, platform, args, no_cudnn in cases:
+            with self.subTest(prepared=prepared, platform=platform, args=args):
                 if prepared:
                     self.loader.file_data.touch()
                     self.loader.file_coords.write_text('WMO Name Lat Lon\n1 Station 52 48\n', encoding='utf-8')
@@ -66,6 +73,7 @@ class MeteoPrecipitationTest(unittest.TestCase):
                                    LongTermValidator=DEFAULT, StandardForecastVisualizer=DEFAULT,
                                    ValidationVisualizer=DEFAULT, MapGeography=DEFAULT) as scenario,
                     patch.object(main, 'SteppeClimateLoader', return_value=self.loader),
+                    patch.object(main, 'sys', SimpleNamespace(platform=platform)),
                     patch('modules.tuning_lab.main'),
                     patch('lstm.main') as run_lstm,
                     patch('forecast_report.main'),
@@ -76,13 +84,13 @@ class MeteoPrecipitationTest(unittest.TestCase):
                                    step_3_download_data=DEFAULT, step_4_save=DEFAULT, step_5_visualize=DEFAULT)
                     as steps,
                 ):
-                    main.main(['--lstm-no-cudnn'] if prepared else [])
+                    main.main(args)
 
                 steps['step_1_create_mask'].assert_called_once_with()
                 steps['step_5_visualize'].assert_called_once_with()
                 self.assertEqual(steps['step_3_download_data'].call_count, int(not prepared))
                 run_lstm.assert_called_once()
-                self.assertIs(run_lstm.call_args.kwargs['no_cudnn'], prepared)
+                self.assertIs(run_lstm.call_args.kwargs['no_cudnn'], no_cudnn)
                 scenario['MapGeography'].assert_called_once_with(self.base_dir)
                 geography = scenario['MapGeography'].return_value
                 for stage in (scenario['StandardForecastVisualizer'], scenario['ValidationVisualizer'],

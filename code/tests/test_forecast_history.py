@@ -592,7 +592,7 @@ class ForecastCacheFreshnessTest(unittest.TestCase):
             output.truncate(0)
             output.seek(0)
             (self.base / main.MODEL_PARAMS_FILENAME).touch()
-            main.main(['--force'])
+            main.main(['--force', '--lstm-cudnn'])
             stages.assert_called_with(
                 force=True, inputs=ANY, build_station_map=True, geography=ANY, validation=ANY, lstm_no_cudnn=False,
             )
