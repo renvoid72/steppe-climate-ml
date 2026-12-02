@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
 import json
+import warnings
 from dataclasses import dataclass
 from hashlib import sha256
 from time import perf_counter
 
 import pandas as pd
 import numpy as np
+from joblib import Parallel, delayed, parallel_config
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.neighbors import KNeighborsRegressor
 from sklearn.neural_network import MLPRegressor
@@ -27,6 +29,9 @@ from .meteo_loader import load_monthly_meteo, meteo_input_files
 from .mlp_diagnostics import MlpDiagnostics
 from .model_parameters import MODEL_PARAMS_FILENAME, MONTHLY_FORECAST_MODE, load_model_parameters
 from .project_settings import CRU_VERSION, cru_csv_path, forecast_filename, mlp_diagnostics_dir, validation_filename
+from .run_progress import (
+    detail_print, full_run_active, progress_job, progress_update, progress_warning, stage_cache,
+)
 from .monthly_features import (
     prepare_forecast_period,
     create_time_features,
@@ -42,10 +47,11 @@ HISTORY_POLICIES = {
     'CRU_CEDA': 'complete_features',
 }
 CRU_SOURCE_VERSION = f'CRU TS {CRU_VERSION}'
+MLP_NAME = 'MLP Neural Network'
 REGRESSORS = {
     'Random Forest': RandomForestRegressor,
     'K-Neighbors': KNeighborsRegressor,
-    'MLP Neural Network': MLPRegressor,
+    MLP_NAME: MLPRegressor,
 }
 
 
@@ -162,6 +168,33 @@ def restore_regression_predictions(predictions, target_var):
     return np.maximum(0, predictions)
 
 
+def fit_mlp_release(prepared, candidates, date, mode, dataset, target):
+    """Выполняется в рабочем процессе. Диагностику сохраняет основной процесс."""
+    diagnostics = MlpDiagnostics()
+    timings = ForecastTimings()
+    X_train, X_test, y_train = prepared
+    predictions = []
+    with warnings.catch_warnings(record=True) as caught:
+        for params in candidates:
+            model = build_regressor(MLPRegressor, MLP_NAME, params)
+            started = perf_counter()
+            diagnostics.fit(model, X_train, y_train, date=date, mode=mode, dataset=dataset, target=target)
+            timings.fit_seconds += perf_counter() - started
+            started = perf_counter()
+            predicted = restore_regression_predictions(model.predict(X_test), target)
+            timings.predict_seconds += perf_counter() - started
+            predictions.append(predicted)
+    warning_details = [(str(w.message), w.category, w.filename, w.lineno) for w in caught]
+    return predictions, diagnostics.fits, timings, warning_details
+
+
+def fit_mlp_batch(jobs, workers):
+    # Иначе каждый процесс может сам загрузить все ядра через BLAS.
+    with parallel_config(backend='loky', inner_max_num_threads=1):
+        with Parallel(n_jobs=workers, batch_size=1, return_as='generator') as pool:
+            yield from pool(delayed(fit_mlp_release)(*args) for args in jobs)
+
+
 def parameter_digest(params):
     serialized = json.dumps(params, sort_keys=True)
     return sha256(serialized.encode('utf-8')).hexdigest()
@@ -214,7 +247,8 @@ def read_validation_csv(path, dataset_name):
 class BaseForecaster:
     forecast_mode = MONTHLY_FORECAST_MODE
 
-    def __init__(self, base_dir, root_output_dir, subfolder_name):
+    def __init__(self, base_dir, root_output_dir, subfolder_name, *, mlp_workers=1):
+        self.mlp_workers = mlp_workers
         self.base_dir = Path(base_dir)
         params_path = Path(root_output_dir) / MODEL_PARAMS_FILENAME
         self.parameter_records, self.parameter_source = load_model_parameters(params_path)
@@ -223,8 +257,8 @@ class BaseForecaster:
         self.diagnostics_dir = mlp_diagnostics_dir(self.base_dir) / subfolder_name
         self.mlp_diagnostics = MlpDiagnostics()
         self.model_classes = REGRESSORS.copy()
-        print(f"[{self.__class__.__name__}] Инициализирован. Папка: {self.output_dir}")
-        print(f"  Параметры моделей: {params_path if self.parameter_source == MODEL_PARAMS_FILENAME else self.parameter_source}")
+        detail_print(f"[{self.__class__.__name__}] Инициализирован. Папка: {self.output_dir}")
+        detail_print(f"  Параметры моделей: {params_path if self.parameter_source == MODEL_PARAMS_FILENAME else self.parameter_source}")
 
     def model_parameters(self, model_name, target_var, dataset_name, *, mode=None):
         records = self.parameter_records[mode or self.forecast_mode]
@@ -289,6 +323,9 @@ class BaseForecaster:
             print(f'  [RUN] {filename}: {error}')
             return False
         print(f'  [SKIP] {filename}: используется актуальный CSV.')
+        stage_cache()
+        if full_run_active():
+            return True
         if climatology is None:
             print("    Для сравнения с климатологией нужны исходные месячные ряды.")
         for model_name, rows in cached.groupby('Model', sort=False):
@@ -323,7 +360,7 @@ class BaseForecaster:
 
     @staticmethod
     def _print_coverage(candidates, eligible, predicted, paired):
-        print(
+        detail_print(
             f"кандидатов: {candidates}, допущено: {eligible}, исключено: {candidates - eligible}, "
             f"прогнозов: {predicted}, пар с фактом: {paired}"
         )
@@ -389,18 +426,48 @@ class BaseForecaster:
     def _forecast_models(self, splits, target_var, dataset_name, *, prediction_rows, horizon_months):
         """Готовит одну выборку на выпуск и собирает результаты в порядке моделей."""
         runs = {name: ([], [], ForecastTimings()) for name in self.model_classes}
+        pending = []
+        completed = 0
+
+        def finish_mlp():
+            nonlocal completed
+            if not pending:
+                return
+            progress_update(completed, f'MLP · параллельных выпусков {len(pending)}')
+            results, training, timings = runs[MLP_NAME]
+            batches = fit_mlp_batch([work for work, _, _, _ in pending], self.mlp_workers)
+            for (predictions, diagnostics, elapsed, caught), (_, test, facts, record) in zip(batches, pending, strict=True):
+                self.mlp_diagnostics.fits.extend(diagnostics)
+                for warning in caught:
+                    warnings.warn_explicit(*warning)
+                timings.fit_seconds += elapsed.fit_seconds
+                timings.predict_seconds += elapsed.predict_seconds
+                training.append(record)
+                results.append(prediction_rows(test, predictions[0], facts, MLP_NAME, target_var))
+                completed += 1
+                progress_update(completed, f'{record["release_month"]} · MLP готова')
+            pending.clear()
+
         for df_train, df_test, y_train, facts in splits:
             eligible = [
                 name for name in runs
                 if self._can_predict(df_train, df_test, name, target_var, dataset_name)
             ]
             if not eligible:
+                completed += 1
+                progress_update(completed, 'выпуск пропущен')
                 continue
             release = df_test['Date'].iat[0]
-            print(f'    Выпуск {release:%Y-%m}, моделей: {len(eligible)}', flush=True)
+            detail_print(f'    Выпуск {release:%Y-%m}, моделей: {len(eligible)}', flush=True)
             prepared = prepare_regression_inputs(df_train, df_test, target_var, y_train)
             record = training_split(release, df_train['Date'], horizon_months=horizon_months)
             for name in eligible:
+                progress_update(completed, f'{release:%Y-%m} · {name}')
+                if name == MLP_NAME and self.mlp_workers > 1:
+                    params = self.model_parameters(name, target_var, dataset_name)
+                    work = prepared, (params,), release, self.forecast_mode, dataset_name, target_var
+                    pending.append((work, df_test, facts, record))
+                    continue
                 results, training, timings = runs[name]
                 predictions = self._fit_predict_model(
                     df_train, df_test, name, target_var, dataset_name,
@@ -408,8 +475,14 @@ class BaseForecaster:
                 )
                 training.append(record)
                 results.append(prediction_rows(df_test, predictions, facts, name, target_var))
+            if self.mlp_workers == 1 or MLP_NAME not in eligible:
+                completed += 1
+                progress_update(completed, f'{release:%Y-%m} · готово')
+            elif len(pending) == self.mlp_workers:
+                finish_mlp()
             del prepared
 
+        finish_mlp()
         for name, (rows, training, timings) in runs.items():
             results = pd.concat(rows) if rows else pd.DataFrame(columns=FORECAST_COLUMNS)
             yield name, results, training, timings
@@ -427,8 +500,8 @@ def monthly_prediction_rows(test, predictions, facts, model_name, target_var):
 # СТАНДАРТНЫЙ ПРОГНОЗ НА СЛЕДУЮЩИЙ МЕСЯЦ
 # ============================================================================
 class StandardForecaster(BaseForecaster):
-    def __init__(self, base_dir, root_output_dir):
-        super().__init__(base_dir, root_output_dir, "standard_forecast")
+    def __init__(self, base_dir, root_output_dir, *, mlp_workers=1):
+        super().__init__(base_dir, root_output_dir, "standard_forecast", mlp_workers=mlp_workers)
     
     def run(self, target_year, dataset_name, *, target_month=None, force=False, inputs=None):
         self.mlp_diagnostics = MlpDiagnostics()
@@ -440,55 +513,57 @@ class StandardForecaster(BaseForecaster):
         eligible_forecasts = None
 
         for target_var in ['DTR', 'Precip']:
-            fname = forecast_filename(dataset_name, target_var, target_year, month=target_month)
+            with progress_job(f'{dataset_name} · {target_var} · {period}', len(forecast_dates), 'выпусков'):
+                fname = forecast_filename(dataset_name, target_var, target_year, month=target_month)
 
-            if self._report_cached_metrics(
-                fname, dataset_name, target_var, climatology, hashes, evaluation_period, force=force,
-            ):
-                continue
+                if self._report_cached_metrics(
+                    fname, dataset_name, target_var, climatology, hashes, evaluation_period, force=force,
+                ):
+                    continue
 
-            if df_full.empty:
-                raise ValueError(f'{dataset_name}: нет месячных рядов для пересчёта {fname}.')
+                if df_full.empty:
+                    raise ValueError(f'{dataset_name}: нет месячных рядов для пересчёта {fname}.')
 
-            if eligible_forecasts is None:
-                history, forecast_rows = prepare_forecast_period(df_full, forecast_dates)
-                eligible_forecasts = select_model_rows(forecast_rows)
+                if eligible_forecasts is None:
+                    history, forecast_rows = prepare_forecast_period(df_full, forecast_dates)
+                    eligible_forecasts = select_model_rows(forecast_rows)
 
-            print(f"\n>>> Стандартный прогноз: {target_var} на {period} ({dataset_name}) <<<")
-            all_predictions = []
-            models = {}
-            train_rows = select_model_rows(history, target_var)
+                detail_print(f"\n>>> Стандартный прогноз: {target_var} на {period} ({dataset_name}) <<<")
+                all_predictions = []
+                models = {}
+                train_rows = select_model_rows(history, target_var)
             
-            facts_by_date = {
-                date: dict(zip(rows['WMO'], rows[target_var]))
-                for date, rows in df_full.loc[df_full['Date'].isin(forecast_dates)].groupby('Date')
-            }
-            splits = (
-                (train, test, None, facts_by_date.get(date, {}))
-                for date, train, test in monthly_splits(train_rows, eligible_forecasts, forecast_dates)
-            )
-            for model_name, results, training, timings in self._forecast_models(
-                splits, target_var, dataset_name, prediction_rows=monthly_prediction_rows, horizon_months=1,
-            ):
-                print(f"  Модель: {model_name}...", end=" ", flush=True)
-                pairs = paired_predictions(results)
-                self._print_coverage(len(forecast_rows), len(eligible_forecasts), len(results), len(pairs))
-                if not results.empty:
-                    all_predictions.append(results)
-                    models[model_name] = self._model_metadata(model_name, target_var, dataset_name, training)
-                    models[model_name]['timing'] = timings.record(len(results))
-                else:
-                    print("    Нет строк для прогноза.")
+                facts_by_date = {
+                    date: dict(zip(rows['WMO'], rows[target_var]))
+                    for date, rows in df_full.loc[df_full['Date'].isin(forecast_dates)].groupby('Date')
+                }
+                splits = (
+                    (train, test, None, facts_by_date.get(date, {}))
+                    for date, train, test in monthly_splits(train_rows, eligible_forecasts, forecast_dates)
+                )
+                for model_name, results, training, timings in self._forecast_models(
+                    splits, target_var, dataset_name, prediction_rows=monthly_prediction_rows, horizon_months=1,
+                ):
+                    detail_print(f"  Модель: {model_name}...", end=" ", flush=True)
+                    pairs = paired_predictions(results)
+                    self._print_coverage(len(forecast_rows), len(eligible_forecasts), len(results), len(pairs))
+                    if not results.empty:
+                        all_predictions.append(results)
+                        models[model_name] = self._model_metadata(model_name, target_var, dataset_name, training)
+                        models[model_name]['timing'] = timings.record(len(results))
+                    else:
+                        print("    Нет строк для прогноза.")
 
-                metrics = calculate_climatology_comparison(results, climatology, target_var)
-                print(format_forecast_metrics(metrics, padding='    '))
+                    if not full_run_active():
+                        metrics = calculate_climatology_comparison(results, climatology, target_var)
+                        print(format_forecast_metrics(metrics, padding='    '))
             
-            self._save_mlp_diagnostics(fname)
-            self._save_predictions(
-                all_predictions, fname, dataset_name, hashes, source=source, target=target_var,
-                evaluation_period=evaluation_period, models=models,
-            )
-            print(f"  -> Сохранено: {fname}")
+                self._save_mlp_diagnostics(fname)
+                self._save_predictions(
+                    all_predictions, fname, dataset_name, hashes, source=source, target=target_var,
+                    evaluation_period=evaluation_period, models=models,
+                )
+                print(f"  -> Сохранено: {fname}")
 
 # ============================================================================
 # ДОЛГОСРОЧНАЯ ВАЛИДАЦИЯ ПРЯМОГО ПРОГНОЗА НА 12 МЕСЯЦЕВ
@@ -496,8 +571,8 @@ class StandardForecaster(BaseForecaster):
 class LongTermValidator(BaseForecaster):
     forecast_mode = ANNUAL_FORECAST_MODE
 
-    def __init__(self, base_dir, root_output_dir):
-        super().__init__(base_dir, root_output_dir, "validation_results")
+    def __init__(self, base_dir, root_output_dir, *, mlp_workers=1):
+        super().__init__(base_dir, root_output_dir, "validation_results", mlp_workers=mlp_workers)
 
     def run(self, split_year, dataset_name, end_year=None, *, force=False, inputs=None):
         self.mlp_diagnostics = MlpDiagnostics()
@@ -515,53 +590,55 @@ class LongTermValidator(BaseForecaster):
         evaluation_period = (f'{split_year}-01', f'{end_year}-12' if end_year is not None else None)
         features = None
         for target_var in ['DTR', 'Precip']:
-            fname = validation_filename(dataset_name, target_var, split_year, final_year)
-            if self._report_cached_metrics(
-                fname, dataset_name, target_var, climatology, hashes, evaluation_period, force=force,
-            ):
-                continue
+            with progress_job(f'{dataset_name} · {target_var}', len(test_years), 'выпусков'):
+                fname = validation_filename(dataset_name, target_var, split_year, final_year)
+                if self._report_cached_metrics(
+                    fname, dataset_name, target_var, climatology, hashes, evaluation_period, force=force,
+                ):
+                    continue
 
-            if features is None:
-                candidates = prepare_annual_features(df_full, final_year)
-                features = select_model_rows(candidates)
-                candidate_count = (candidates['Date'].dt.year >= split_year).sum()
-                eligible_count = (features['Date'].dt.year >= split_year).sum()
-                years_without_features = sorted(set(test_years) - set(features['Date'].dt.year))
-                if years_without_features:
-                    years = ', '.join(map(str, years_without_features))
-                    print(f"  {dataset_name}: нет станций с полным набором признаков за {years} гг.")
+                if features is None:
+                    candidates = prepare_annual_features(df_full, final_year)
+                    features = select_model_rows(candidates)
+                    candidate_count = (candidates['Date'].dt.year >= split_year).sum()
+                    eligible_count = (features['Date'].dt.year >= split_year).sum()
+                    years_without_features = sorted(set(test_years) - set(features['Date'].dt.year))
+                    if years_without_features:
+                        years = ', '.join(map(str, years_without_features))
+                        progress_warning(f"{dataset_name}: нет станций с полным набором признаков за {years} гг.")
 
-            print(f"\n>>> Прямой прогноз на 12 месяцев: {dataset_name} | Валидация: {split_year}-{final_year} <<<")
-            print(f"  Переменная: {target_var}...")
-            targets = annual_targets(df_full, features, target_var)
-            all_predictions = []
-            models = {}
+                detail_print(f"\n>>> Прямой прогноз на 12 месяцев: {dataset_name} | Валидация: {split_year}-{final_year} <<<")
+                detail_print(f"  Переменная: {target_var}...")
+                targets = annual_targets(df_full, features, target_var)
+                all_predictions = []
+                models = {}
 
-            splits = (
-                (features.loc[train], features.loc[test], targets[train], targets[test])
-                for train, test in annual_splits(features, targets, test_years)
-            )
-            for model_name, results, training, timings in self._forecast_models(
-                splits, target_var, dataset_name, prediction_rows=annual_prediction_rows, horizon_months=12,
-            ):
-                print(f"    {model_name}:")
-                print(f"      Пар станция-год до отбора: {candidate_count}, после отбора: {eligible_count}")
-                if not results.empty:
-                    all_predictions.append(results)
-                    models[model_name] = self._model_metadata(model_name, target_var, dataset_name, training)
-                    models[model_name]['timing'] = timings.record(len(results))
-                else:
-                    print("      Нет строк для прогноза.")
+                splits = (
+                    (features.loc[train], features.loc[test], targets[train], targets[test])
+                    for train, test in annual_splits(features, targets, test_years)
+                )
+                for model_name, results, training, timings in self._forecast_models(
+                    splits, target_var, dataset_name, prediction_rows=annual_prediction_rows, horizon_months=12,
+                ):
+                    detail_print(f"    {model_name}:")
+                    detail_print(f"      Пар станция-год до отбора: {candidate_count}, после отбора: {eligible_count}")
+                    if not results.empty:
+                        all_predictions.append(results)
+                        models[model_name] = self._model_metadata(model_name, target_var, dataset_name, training)
+                        models[model_name]['timing'] = timings.record(len(results))
+                    else:
+                        print("      Нет строк для прогноза.")
 
-                pairs = paired_predictions(results)
-                print(f"      Месячных прогнозов: {len(results)}, пар с фактом: {len(pairs)}")
-                metrics = calculate_climatology_comparison(results, climatology, target_var)
-                print(format_forecast_metrics(metrics, padding='      '))
+                    pairs = paired_predictions(results)
+                    detail_print(f"      Месячных прогнозов: {len(results)}, пар с фактом: {len(pairs)}")
+                    if not full_run_active():
+                        metrics = calculate_climatology_comparison(results, climatology, target_var)
+                        print(format_forecast_metrics(metrics, padding='      '))
 
-            self._save_mlp_diagnostics(fname)
-            self._save_predictions(
-                all_predictions, fname, dataset_name, hashes, source=source, target=target_var,
-                evaluation_period=evaluation_period, models=models,
-            )
-            print(f"  -> Результаты валидации сохранены в {fname}")
+                self._save_mlp_diagnostics(fname)
+                self._save_predictions(
+                    all_predictions, fname, dataset_name, hashes, source=source, target=target_var,
+                    evaluation_period=evaluation_period, models=models,
+                )
+                print(f"  -> Результаты валидации сохранены в {fname}")
         return final_year

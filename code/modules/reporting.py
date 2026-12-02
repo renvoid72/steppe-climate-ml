@@ -7,6 +7,7 @@ from tempfile import NamedTemporaryFile
 import pandas as pd
 
 from .forecast_metrics import calculate_climatology_comparison, format_forecast_metrics, paired_predictions
+from .run_progress import full_run_active
 from .validation_results import format_validation_coverage
 
 
@@ -42,6 +43,14 @@ class DualLogger:
             temporary.unlink(missing_ok=True)
 
 
+def report_print(*values, **kwargs):
+    """Пишет подробности в отчёт, оставляя общий лог компактным."""
+    if full_run_active() and isinstance(sys.stdout, DualLogger):
+        print(*values, file=sys.stdout.file, **kwargs)
+    else:
+        print(*values, **kwargs)
+
+
 class ForecastSummary:
     def __init__(self):
         self.summary_table = []
@@ -52,7 +61,7 @@ class ForecastSummary:
         metrics = calculate_climatology_comparison(rows, climatology, target)
         values = {}
         if timing is None:
-            print('Время не записано.')
+            report_print('Время не записано.')
         else:
             fit, predict = timing['fit_seconds'], timing['predict_seconds']
             values = {'Fit Time (с)': fit, 'Predict Time (с)': predict, 'Total Time (с)': fit + predict,
@@ -60,16 +69,16 @@ class ForecastSummary:
             if 'device' in timing:
                 values['Устройство'] = timing['device']
         pairs = paired_predictions(rows)
-        print(f'Месячных прогнозов: {len(rows)}, пар с фактом: {len(pairs)}')
+        report_print(f'Месячных прогнозов: {len(rows)}, пар с фактом: {len(pairs)}')
         if evaluation_period is not None:
-            print(format_validation_coverage(pairs['Date'], evaluation_period, include_missing=True))
-        print(format_forecast_metrics(metrics))
+            report_print(format_validation_coverage(pairs['Date'], evaluation_period, include_missing=True))
+        report_print(format_forecast_metrics(metrics))
         self.summary_table.append({**info, **values})
         self.accuracy_table.extend({**info, **row} for row in metrics)
 
     def print_final_summary(self):
         if self.summary_table:
-            print('ПРОИЗВОДИТЕЛЬНОСТЬ')
-            print(pd.DataFrame(self.summary_table).to_string(index=False, na_rep='—', float_format='{:.4f}'.format))
-            print('ТОЧНОСТЬ ПРОГНОЗОВ')
-            print(format_forecast_metrics(self.accuracy_table))
+            report_print('ПРОИЗВОДИТЕЛЬНОСТЬ')
+            report_print(pd.DataFrame(self.summary_table).to_string(index=False, na_rep='—', float_format='{:.4f}'.format))
+            report_print('ТОЧНОСТЬ ПРОГНОЗОВ')
+            report_print(format_forecast_metrics(self.accuracy_table))

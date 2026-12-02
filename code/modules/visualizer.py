@@ -21,6 +21,7 @@ from .forecast_metrics import paired_predictions, pearson_correlation, regional_
 from .project_settings import (
     ANALYSIS_YEAR, VALIDATION_START_YEAR, VALIDATION_END_YEAR, forecast_filename,
 )
+from .run_progress import detail_print, progress_extra, progress_job, progress_update
 from .validation_results import ValidationResults, format_validation_coverage
 
 DATASETS = ('METEO_RU', 'CRU_CEDA')
@@ -169,7 +170,7 @@ class BaseVisualizer:
         for folder in (self.out_plots, self.out_maps_nc, self.out_maps_png, self.out_maps_tiff):
             folder.mkdir(parents=True, exist_ok=True)
 
-        print(f"[{subfolder_name}] Инициализация визуализатора...")
+        detail_print(f"[{subfolder_name}] Инициализация визуализатора...")
         self.geography = MapGeography(self.base_dir) if geography is None else geography
 
     @staticmethod
@@ -393,6 +394,7 @@ class StandardForecastVisualizer(BaseVisualizer):
 
     def _plot_season_maps(self, rows, dataset, var, season, period, title):
         for model, forecasts in rows.groupby('Model', sort=False):
+            progress_extra(model)
             metrics = self._calculate_metrics(forecasts, var)
             for metric in ('Correlation', 'Accuracy'):
                 filename = f"{dataset}_{var}_{model}_{period}_{season}_{metric}"
@@ -433,31 +435,34 @@ class StandardForecastVisualizer(BaseVisualizer):
             self._plot_season_maps(winter, dataset, var, 'Winter', period, f'\n{title}')
 
     def run(self, year=ANALYSIS_YEAR):
-        print("\n--- [Viz] Стандартный Прогноз (Сезонные карты) ---")
+        detail_print("\n--- [Viz] Стандартный Прогноз (Сезонные карты) ---")
         seasons = {'Spring': [3, 4, 5], 'Summer': [6, 7, 8], 'Autumn': [9, 10, 11]}
 
         for dataset, var in product(DATASETS, TARGETS):
-            path = self.csv_dir / forecast_filename(dataset, var, year)
-            df = self._read_map_csv(path, dataset, read_prediction_csv)
-            if df is None:
-                continue
-            try:
-                df = df.loc[df['Date'].dt.year.eq(year)]
-                if df.empty:
-                    logger.warning('CSV %s пропущен: нет строк за %s год.', path, year)
+            with progress_job(f'{dataset} · {var} · сезоны', 4, 'сезонов'):
+                path = self.csv_dir / forecast_filename(dataset, var, year)
+                df = self._read_map_csv(path, dataset, read_prediction_csv)
+                if df is None:
                     continue
-                print(f"  Обработка: {path.name}...")
-                self._plot_full_graph(df, dataset, var, year, f"Graph_{dataset}_{var}_{year}")
-                if not self._has_map_coordinates(df, path):
-                    continue
+                try:
+                    df = df.loc[df['Date'].dt.year.eq(year)]
+                    if df.empty:
+                        logger.warning('CSV %s пропущен: нет строк за %s год.', path, year)
+                        continue
+                    detail_print(f"  Обработка: {path.name}...")
+                    self._plot_full_graph(df, dataset, var, year, f"Graph_{dataset}_{var}_{year}")
+                    if not self._has_map_coordinates(df, path):
+                        continue
 
-                for season, months in seasons.items():
-                    season_rows = df.loc[df['Date'].dt.month.isin(months)]
-                    title = f"({RU_TITLES[season]} {year})"
-                    self._plot_season_maps(season_rows, dataset, var, season, year, title)
-                self._plot_winter(df, dataset, var, year)
-            except Exception:
-                logger.exception('Ошибка построения графиков и карт по CSV %s', path)
+                    for index, (season, months) in enumerate(seasons.items()):
+                        progress_update(index, RU_TITLES[season])
+                        season_rows = df.loc[df['Date'].dt.month.isin(months)]
+                        title = f"({RU_TITLES[season]} {year})"
+                        self._plot_season_maps(season_rows, dataset, var, season, year, title)
+                    progress_update(len(seasons), RU_TITLES["Winter"])
+                    self._plot_winter(df, dataset, var, year)
+                except Exception:
+                    logger.exception('Ошибка построения графиков и карт по CSV %s', path)
 
 class ValidationVisualizer(BaseVisualizer):
     def __init__(self, base_dir, results_dir, *, geography=None):
@@ -465,43 +470,46 @@ class ValidationVisualizer(BaseVisualizer):
 
     def run(self, start_year=VALIDATION_START_YEAR, end_year=VALIDATION_END_YEAR, *,
             end_year_by_dataset=None, validation=None):
-        print("\n--- [Viz] Прямой прогноз на 12 месяцев (Карты за весь период оценки) ---")
+        detail_print("\n--- [Viz] Прямой прогноз на 12 месяцев (Карты за весь период оценки) ---")
         if validation is None:
             validation = ValidationResults(
                 self.results_dir, start_year=start_year, end_year=end_year, end_year_by_dataset=end_year_by_dataset,
             )
         for dataset, var in product(DATASETS, TARGETS):
-            period = validation.period(dataset)
-            if period is None:
-                continue
-            first_year, final_year = period
-            path = validation.path(dataset, var)
-            years_range = f'{first_year}-{final_year}'
-            df = self._read_map_csv(path, dataset, validation.read)
-            if df is None:
-                continue
-            try:
-                df = df.loc[df['Date'].dt.year.between(first_year, final_year)]
-                if df.empty:
-                    logger.warning('CSV %s пропущен: нет строк за период %s.', path, years_range)
+            with progress_job(f'{dataset} · {var} · валидация'):
+                period = validation.period(dataset)
+                if period is None:
                     continue
-                print(f"  Обработка: {path.name}...")
-                self._plot_full_graph(
-                    df, dataset, var, 'Прямой прогноз на 12 мес.', f"ValidGraph_{dataset}_{var}",
-                    evaluation_period=validation.evaluation_period,
-                )
-                if not self._has_map_coordinates(df, path):
+                first_year, final_year = period
+                path = validation.path(dataset, var)
+                years_range = f'{first_year}-{final_year}'
+                df = self._read_map_csv(path, dataset, validation.read)
+                if df is None:
                     continue
+                try:
+                    df = df.loc[df['Date'].dt.year.between(first_year, final_year)]
+                    if df.empty:
+                        logger.warning('CSV %s пропущен: нет строк за период %s.', path, years_range)
+                        continue
+                    detail_print(f"  Обработка: {path.name}...")
+                    self._plot_full_graph(
+                        df, dataset, var, 'Прямой прогноз на 12 мес.', f"ValidGraph_{dataset}_{var}",
+                        evaluation_period=validation.evaluation_period,
+                    )
+                    if not self._has_map_coordinates(df, path):
+                        continue
 
-                located = df.dropna(subset=['WMO'])
-                located = located.loc[np.isfinite(located[['Latitude', 'Longitude']]).all(axis=1)]
-                for model in df['Model'].unique():
-                    df_mod = df[df['Model'] == model]
-                    metrics = self._calculate_metrics(df_mod, var)
-                    dates = paired_predictions(located.loc[located['Model'].eq(model)])['Date']
-                    coverage = format_validation_coverage(dates, validation.evaluation_period)
-                    for met in ['Correlation', 'Accuracy']:
-                        fname = f"ValidMap_{dataset}_{var}_{model}_{met}"
-                        self._save_map_netcdf_and_png(metrics, met, fname, dataset, var, model, f'\n{coverage}')
-            except Exception:
-                logger.exception('Ошибка построения графиков и карт по CSV %s', path)
+                    located = df.dropna(subset=['WMO'])
+                    located = located.loc[np.isfinite(located[['Latitude', 'Longitude']]).all(axis=1)]
+                    models = df['Model'].unique()
+                    for index, model in enumerate(models):
+                        progress_update(index, model, total=len(models), units='моделей')
+                        df_mod = df[df['Model'] == model]
+                        metrics = self._calculate_metrics(df_mod, var)
+                        dates = paired_predictions(located.loc[located['Model'].eq(model)])['Date']
+                        coverage = format_validation_coverage(dates, validation.evaluation_period)
+                        for met in ['Correlation', 'Accuracy']:
+                            fname = f"ValidMap_{dataset}_{var}_{model}_{met}"
+                            self._save_map_netcdf_and_png(metrics, met, fname, dataset, var, model, f'\n{coverage}')
+                except Exception:
+                    logger.exception('Ошибка построения графиков и карт по CSV %s', path)

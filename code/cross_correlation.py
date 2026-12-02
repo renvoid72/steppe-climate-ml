@@ -20,6 +20,7 @@ from modules.forecast_metrics import pearson_correlation
 from modules.meteo_loader import load_monthly_meteo, meteo_input_files
 from modules.monthly_features import with_monthly_dates
 from modules.project_settings import cru_csv_path, results_dir
+from modules.run_progress import detail_print, progress_job, progress_update, progress_warning
 from modules.validation_results import ValidationResults, standalone_validation
 
 # --- КОНСТАНТЫ ПУТЕЙ ---
@@ -135,7 +136,7 @@ class CrossCorrelationAnalyzer(BaseVisualizer):
         """Сопоставляет METEO_RU с наблюдениями и прогнозами CRU по станции и месяцу."""
         observation_period = self.validation.start_year, self.validation.end_year
         forecast_period = self.validation.period('CRU_CEDA')
-        print("\n2. Сопоставление месячных рядов...")
+        detail_print("\n2. Сопоставление месячных рядов...")
         meteo = (load_monthly_meteo(*meteo_input_files(self.base_dir)) if inputs is None
                  else inputs.raw('METEO_RU')[0])
         meteo = validation_months(with_monthly_dates(meteo), observation_period)
@@ -279,13 +280,15 @@ class CrossCorrelationAnalyzer(BaseVisualizer):
 
             report.write(f"БЛОК 1: СРАВНЕНИЕ ДАТАСЕТОВ (Meteo_Fact vs CRU_Fact, {observation_period} гг.)\n")
             for param, rows in observation_pairs.items():
-                print(f"   Сравнение наблюдений METEO_RU и CRU для {param}...")
-                report.write(f"Параметр: {RU_VARS[param]} ({param})\n")
-                for season, months in SEASONS.items():
-                    seasonal = rows.loc[rows['Date'].dt.month.isin(months)]
-                    summary = self.analyze_season(seasonal, param, season, observation_period)
-                    write_season_summary(report, season, summary, '  ')
-                report.write("\n")
+                with progress_job(f'{param} · METEO_RU и CRU', len(SEASONS), 'сезонов'):
+                    detail_print(f"   Сравнение наблюдений METEO_RU и CRU для {param}...")
+                    report.write(f"Параметр: {RU_VARS[param]} ({param})\n")
+                    for index, (season, months) in enumerate(SEASONS.items()):
+                        progress_update(index, season)
+                        seasonal = rows.loc[rows['Date'].dt.month.isin(months)]
+                        summary = self.analyze_season(seasonal, param, season, observation_period)
+                        write_season_summary(report, season, summary, '  ')
+                    report.write("\n")
 
             report.write("БЛОК 2: КРОСС-КОРРЕЛЯЦИЯ (Meteo_Fact vs CRU_Forecast)\n")
             if forecast_period is None:
@@ -294,16 +297,18 @@ class CrossCorrelationAnalyzer(BaseVisualizer):
             forecast_label = f'{forecast_period[0]}-{forecast_period[1]}'
             report.write(f'Период прогнозов CRU: {forecast_label} гг.\n')
             for param, rows in forecast_pairs.items():
-                print(f"   Сравнение наблюдений METEO_RU с прогнозами CRU для {param}...")
+                detail_print(f"   Сравнение наблюдений METEO_RU с прогнозами CRU для {param}...")
                 report.write(f"Параметр: {RU_VARS[param]} ({param})\n")
                 for model, model_label in RU_MODELS.items():
-                    report.write(f"  Модель: {model_label} ({model})\n")
-                    model_rows = rows.loc[rows['Model'] == model]
-                    for season, months in SEASONS.items():
-                        seasonal = model_rows.loc[model_rows['Date'].dt.month.isin(months)]
-                        summary = self.analyze_season(seasonal, param, season, forecast_label, model=model)
-                        write_season_summary(report, season, summary, '    ')
-                    report.write("\n")
+                    with progress_job(f'{param} · {model}', len(SEASONS), 'сезонов'):
+                        report.write(f"  Модель: {model_label} ({model})\n")
+                        model_rows = rows.loc[rows['Model'] == model]
+                        for index, (season, months) in enumerate(SEASONS.items()):
+                            progress_update(index, season)
+                            seasonal = model_rows.loc[model_rows['Date'].dt.month.isin(months)]
+                            summary = self.analyze_season(seasonal, param, season, forecast_label, model=model)
+                            write_season_summary(report, season, summary, '    ')
+                        report.write("\n")
 
         print(f"   -> Сводный отчет сохранен в: {summary_path}")
 
@@ -341,20 +346,20 @@ class CrossCorrelationAnalyzer(BaseVisualizer):
 
     def cleanup_directories(self):
         """Удаляет пустые служебные папки (например, csv_data и maps), если они не заполнялись."""
-        print("\n6. Очистка временных папок...")
+        detail_print("\n6. Очистка временных папок...")
         for folder_name in ["csv_data", "maps"]:
             folder_path = self.work_dir / folder_name
             if folder_path.exists() and folder_path.is_dir():
                 if not any(folder_path.iterdir()):
                     try:
                         folder_path.rmdir()
-                        print(f"   -> Удалена пустая папка: {folder_path.name}")
+                        detail_print(f"   -> Удалена пустая папка: {folder_path.name}")
                     except Exception as e:
                         print(f"   ! Не удалось удалить папку {folder_path.name}: {e}")
 
 
 def main(*, inputs=None, geography=None, validation=None):
-    print(">>> СТАРТ РАБОТЫ КРОСС-КОРРЕЛЯЦИОННОГО МОДУЛЯ <<<\n")
+    detail_print(">>> СТАРТ РАБОТЫ КРОСС-КОРРЕЛЯЦИОННОГО МОДУЛЯ <<<\n")
     
     try:
         # Инициализация анализатора
@@ -372,7 +377,7 @@ def main(*, inputs=None, geography=None, validation=None):
         print(f"\n>>> РАБОТА ЗАВЕРШЕНА! Все результаты кросс-корреляции в: {CORR_DIR} <<<")
         
     except Exception as e:
-        print(f"\n!!! КРИТИЧЕСКАЯ ОШИБКА: {e}")
+        progress_warning(f'Ошибка сезонных корреляций: {e}')
         import traceback
         traceback.print_exc()
 

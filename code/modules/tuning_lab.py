@@ -1,14 +1,16 @@
 """Подбор параметров помесячного и прямого годового прогноза."""
 
 import argparse
+import warnings
 from functools import partial
 from hashlib import file_digest
 from pathlib import Path
 import sys
+from time import perf_counter
 
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import ParameterSampler
+from sklearn.model_selection import ParameterGrid, ParameterSampler
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -16,7 +18,8 @@ if not __package__:
 
 from .annual_forecast import ANNUAL_FORECAST_MODE, annual_splits, annual_targets, prepare_annual_features
 from .forecast_engine import (
-    CRU_SOURCE_VERSION, REGRESSORS, build_regressor, forecast_input_files, load_forecast_data, parameter_digest,
+    CRU_SOURCE_VERSION, MLP_NAME, REGRESSORS, build_regressor, fit_mlp_batch,
+    forecast_input_files, load_forecast_data, parameter_digest,
     prepare_regression_inputs, restore_regression_predictions,
 )
 from .mlp_diagnostics import MlpDiagnostics
@@ -25,7 +28,8 @@ from .model_parameters import (
     read_model_parameters, save_model_parameters,
 )
 from .monthly_features import monthly_splits, prepare_forecast_period, select_model_rows
-from .project_settings import mlp_diagnostics_dir, results_dir
+from .project_settings import DEFAULT_MLP_WORKERS, MLP_WORKER_CHOICES, mlp_diagnostics_dir, results_dir
+from .run_progress import detail_print, duration, progress_job, progress_update, report_tuning_time
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 TUNING_YEARS = {
@@ -55,7 +59,8 @@ PARAM_GRIDS = {
 
 
 def parameter_candidates(model_name, active_params):
-    sampled = ParameterSampler(PARAM_GRIDS[model_name], n_iter=N_ITER, random_state=42)
+    grid = PARAM_GRIDS[model_name]
+    sampled = ParameterSampler(grid, n_iter=min(N_ITER, len(ParameterGrid(grid))), random_state=42)
     active_digest = parameter_digest(active_params)
     return [active_params, *(params for params in sampled if parameter_digest(params) != active_digest)]
 
@@ -98,26 +103,60 @@ def prepare_tuning_splits(monthly, mode, years, *, last_month=12):
     return partial(monthly_tuning_splits, history, select_model_rows(forecasts), monthly, dates)
 
 
-def select_parameters(splits, target_var, model_name, candidates, *, fit_with_diagnostics=None):
+def select_parameters(splits, target_var, model_name, candidates, *, diagnostics=None, mode=None,
+                      dataset=None, mlp_workers=1):
     """Сравнивает региональные прогнозы кандидатов на общей выборке."""
     model_class = REGRESSORS[model_name]
     min_train_size = max(params.get('n_neighbors', 1) for params in candidates)
     results = []
+    pending = []
+    completed = 0
+
+    def finish_mlp():
+        nonlocal completed
+        if not pending:
+            return
+        progress_update(completed, f'MLP · параллельных выпусков {len(pending)}')
+        batches = fit_mlp_batch([work for work, _, _ in pending], mlp_workers)
+        for (predictions, recorded, _, caught), (_, observed, forecasts) in zip(batches, pending, strict=True):
+            if diagnostics is not None:
+                diagnostics.fits.extend(recorded)
+            for warning in caught:
+                warnings.warn_explicit(*warning)
+            forecasts.update({index: values.ravel()[observed] for index, values in enumerate(predictions)})
+            results.append(pd.DataFrame(forecasts))
+            completed += len(candidates)
+            progress_update(completed, 'выпуски MLP готовы')
+        pending.clear()
+
     for train, test, train_targets, facts, dates in splits:
         observed = np.isfinite(facts.ravel())
         if len(train) < min_train_size or not observed.any():
+            progress_update(completed, 'выпуск пропущен')
             continue
-        X_train, X_test, train_targets = prepare_regression_inputs(train, test, target_var, train_targets)
+        release = pd.Timestamp(dates[0])
+        progress_update(completed, f'выпуск {release:%Y-%m}')
+        prepared = prepare_regression_inputs(train, test, target_var, train_targets)
         forecasts = {'Date': dates[observed], 'Fact': facts.ravel()[observed]}
+        if model_name == MLP_NAME and mlp_workers > 1:
+            pending.append(((prepared, candidates, release, mode, dataset, target_var), observed, forecasts))
+            if len(pending) == mlp_workers:
+                finish_mlp()
+            continue
+        X_train, X_test, train_targets = prepared
         for index, params in enumerate(candidates):
+            progress_update(completed, f'выпуск {release:%Y-%m} · кандидат {index + 1}/{len(candidates)}')
             model = build_regressor(model_class, model_name, params)
-            if fit_with_diagnostics is None:
+            if diagnostics is None:
                 model.fit(X_train, train_targets)
             else:
-                fit_with_diagnostics(model, X_train, train_targets, date=test['Date'].iat[0])
+                diagnostics.fit(model, X_train, train_targets, date=release, mode=mode, dataset=dataset, target=target_var)
             forecasts[index] = restore_regression_predictions(model.predict(X_test), target_var).ravel()[observed]
+            completed += 1
+        progress_update(completed, f'выпуск {release:%Y-%m} · готово')
         results.append(pd.DataFrame(forecasts))
 
+    finish_mlp()
     if not results:
         raise ValueError(f'{model_name}, {target_var}: нет общей выборки для оценки кандидатов.')
     paired = pd.concat(results, ignore_index=True)
@@ -149,7 +188,7 @@ def tuning_data_source(base_dir, dataset_name, *, snapshot=None):
     return {'sha256': checksums}
 
 
-def tune_dataset(monthly, dataset_name, source, mode, years, active_records, *, diagnostics_dir):
+def tune_dataset(monthly, dataset_name, source, mode, years, active_records, *, diagnostics_dir, mlp_workers=1):
     is_monthly = mode == MONTHLY_FORECAST_MODE
     last_month = MONTHLY_TUNING_LAST_MONTH if is_monthly else 12
     splits = prepare_tuning_splits(monthly, mode, years, last_month=last_month)
@@ -159,37 +198,44 @@ def tune_dataset(monthly, dataset_name, source, mode, years, active_records, *, 
         end = f'{max(years)}-{last_month:02d}'
         metadata.update(start_month=start, end_month=end)
         period = f'{start}_{end}'
-        print(f'Подбор {mode} за {start} — {end}')
+        detail_print(f'Подбор {mode} за {start} — {end}')
+        release_count = len(years) * 12 - (12 - last_month)
     else:
         period = f'{years[0]}-{years[-1]}'
-        print(f'Подбор {mode} за {years[0]}–{years[-1]} гг.')
+        detail_print(f'Подбор {mode} за {years[0]}–{years[-1]} гг.')
+        release_count = len(years)
 
     results = {}
     for target_var, models in BEST_PARAMS[dataset_name].items():
         for model_name, baseline in models.items():
-            print(f'{dataset_name} | {mode} | {target_var} | {model_name}', flush=True)
+            label = f'{dataset_name} · {target_var} · {model_name} · {mode}'
+            detail_print(label, flush=True)
             # Прежний помесячный подбор мог учитывать зарезервированный декабрь.
             initial = baseline if is_monthly else active_records[target_var][model_name]['parameters']
             candidates = parameter_candidates(model_name, initial)
-            if model_name == 'MLP Neural Network':
-                diagnostics = MlpDiagnostics()
-                fit = partial(diagnostics.fit, mode=mode, dataset=dataset_name, target=target_var)
+            diagnostics = MlpDiagnostics() if model_name == MLP_NAME else None
+            with progress_job(label, release_count * len(candidates), 'обучений'):
+                started = perf_counter()
                 result = select_parameters(
-                    splits(target_var), target_var, model_name, candidates, fit_with_diagnostics=fit,
+                    splits(target_var), target_var, model_name, candidates, diagnostics=diagnostics,
+                    mode=mode, dataset=dataset_name, mlp_workers=mlp_workers,
                 )
-                diagnostics.save(diagnostics_dir / f'{mode}_{dataset_name}_{target_var}_{period}.json')
-            else:
-                result = select_parameters(splits(target_var), target_var, model_name, candidates)
+                elapsed = perf_counter() - started
+                report_tuning_time(label, elapsed)
+                if diagnostics is not None:
+                    diagnostics.save(diagnostics_dir / f'{mode}_{dataset_name}_{target_var}_{period}.json')
             result.update(metadata)
             results[mode, dataset_name, target_var, model_name] = result
-            print(f"  MAE={result['score']:.4f}, месяцев={result['n_months']}, пар={result['n_station_months']}")
-            print(f"  {result['parameters']}")
+            detail_print(f"  {label} · {duration(elapsed)} · MAE={result['score']:.4f}")
+            detail_print(f"  месяцев={result['n_months']}, пар={result['n_station_months']}")
+            detail_print(f"  {result['parameters']}")
     return results
 
 
 def main(argv=None, *, inputs=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mode', choices=('both', *FORECAST_MODES), default='both')
+    parser.add_argument('--mlp-workers', type=int, choices=MLP_WORKER_CHOICES, default=DEFAULT_MLP_WORKERS)
     args = parser.parse_args(argv)
     modes = FORECAST_MODES if args.mode == 'both' else (args.mode,)
     path = results_dir(BASE_DIR) / MODEL_PARAMS_FILENAME
@@ -208,7 +254,7 @@ def main(argv=None, *, inputs=None):
             years = TUNING_YEARS[mode]
             updates.update(tune_dataset(
                 monthly, dataset_name, source, mode, years, active_records[mode][dataset_name],
-                diagnostics_dir=diagnostics_dir,
+                diagnostics_dir=diagnostics_dir, mlp_workers=args.mlp_workers,
             ))
 
     save_model_parameters(path, updates)

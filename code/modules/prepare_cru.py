@@ -20,6 +20,7 @@ if not __package__:
 
 from .cru_loader import CruDataLoader
 from .project_settings import CRU_VERSION, cru_csv_path, cru_data_dir
+from .run_progress import progress_update, stage_cache
 
 
 ARCHIVE_ROOT = f'https://crudata.uea.ac.uk/cru/data/hrg/cru_ts_{CRU_VERSION}/cruts.2604091129.v{CRU_VERSION}'
@@ -131,8 +132,10 @@ def prepare_cru(base_dir, region=REGION):
     loader.load_coordinates()
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    for variable, url in SOURCE_URLS.items():
+    for index, (variable, url) in enumerate(SOURCE_URLS.items()):
+        progress_update(index, variable, total=len(SOURCE_URLS) + 1, units='операций')
         prepare_netcdf(output_dir, variable, url, region)
+    progress_update(len(SOURCE_URLS), 'ряды станций')
     loader.extract_data()
     loader.save_data()
 
@@ -153,6 +156,8 @@ def prepare_cru(base_dir, region=REGION):
 def ensure_cru_csv(base_dir):
     if not cru_csv_path(base_dir).is_file():
         prepare_cru(base_dir)
+    else:
+        stage_cache()
 
 
 def main():

@@ -28,6 +28,7 @@ from modules.meteo_loader import load_monthly_meteo, meteo_input_files
 from modules.project_settings import (
     ANALYSIS_YEAR, CRU_VERSION, cru_csv_path, results_dir,
 )
+from modules.run_progress import detail_print, progress_job, progress_update, progress_warning
 from modules.validation_results import ValidationResults, format_validation_coverage, standalone_validation
 
 # --- КОНСТАНТЫ ПУТЕЙ ---
@@ -135,7 +136,8 @@ def generate_excel_reports(dataset_info, evaluation_period):
     ]
 
     monthly_columns = ['Year', 'Month', *FORECAST_VALUE_COLUMNS, 'N_Stations']
-    for info in dataset_info.values():
+    for index, info in enumerate(dataset_info.values()):
+        progress_update(index, f"{info['dataset']} · {info['var']}", total=len(dataset_info), units='файлов')
         raw = info['raw'].assign(Date=lambda rows: pd.to_datetime(rows['Date']))
         raw['Region'] = raw['Longitude'].apply(get_macroregion)
         present_models = set(raw['Model'].dropna())
@@ -148,7 +150,7 @@ def generate_excel_reports(dataset_info, evaluation_period):
         file_name = f"{'Meteo_RU' if dataset == 'METEO_RU' else 'CRU_CEDA'}_{var}_{start_year}-{end_year}.xlsx"
         output_path = ANALYTICS_DIR / file_name
         
-        print(f"   Формирование отчета: {file_name}...")
+        detail_print(f"   Формирование отчета: {file_name}...")
         
         with pd.ExcelWriter(output_path, engine='openpyxl') as writer:
             for sheet_name, region_name in regions_config:
@@ -221,7 +223,8 @@ def generate_fact_only_excel_reports(fact_datasets):
         ('Дальний Восток', 'Дальний Восток')
     ]
 
-    for dataset_key, df_fact in fact_datasets.items():
+    for index, (dataset_key, df_fact) in enumerate(fact_datasets.items()):
+        progress_update(index, dataset_key, total=len(fact_datasets), units='источников')
         prefix = 'Meteo_RU' if dataset_key == 'METEO_RU' else 'CRU_CEDA'
         min_year = int(df_fact['Year'].min())
         max_year = int(df_fact['Year'].max())
@@ -229,7 +232,7 @@ def generate_fact_only_excel_reports(fact_datasets):
         for var in ['DTR', 'Precip']:
             file_name = f"{prefix}_{var}_Fact_{min_year}-{max_year}.xlsx"
             output_path = ANALYTICS_DIR / file_name
-            print(f"   Формирование отчета с фактом: {file_name}...")
+            detail_print(f"   Формирование отчета с фактом: {file_name}...")
 
             with pd.ExcelWriter(output_path, engine='openpyxl') as writer:
                 for sheet_name, region_name in regions_config:
@@ -280,7 +283,8 @@ def calculate_and_save_metrics(raw_datasets, fact_datasets, evaluation_period):
         f.write("МЕТРИКИ ПРЯМОГО ПРОГНОЗА НА 12 МЕСЯЦЕВ (ежегодное переобучение)\n")
         f.write("========================================================================\n\n")
 
-        for info in raw_datasets.values():
+        for index, info in enumerate(raw_datasets.values()):
+            progress_update(index, f"{info['dataset']} · {info['var']}", total=len(raw_datasets), units='таблиц')
             df_raw = info['raw']
             var = info['var']
             dataset = info['dataset']
@@ -331,7 +335,7 @@ def generate_map_atlas(dataset_info, *, geography=None):
         atlas_rows.append((info, usable))
 
     if common_months is None or common_months.empty:
-        print('   Атлас пропущен. Нет общего месяца с парами «факт — прогноз» и координатами.')
+        progress_warning('Атлас пропущен. Нет общего месяца с парами «факт — прогноз» и координатами.')
         return
 
     end_year = common_months.max().year
@@ -346,7 +350,7 @@ def generate_map_atlas(dataset_info, *, geography=None):
 
     total_maps = 0
 
-    for info, pivoted_df in atlas_rows:
+    for index, (info, pivoted_df) in enumerate(atlas_rows):
         var = info['var']
         dataset = info['dataset']
         
@@ -371,6 +375,9 @@ def generate_map_atlas(dataset_info, *, geography=None):
 
         # Генерируем 13 срезов: 12 месяцев + 1 годовой
         for month_idx in range(1, 14):
+            part = str(month_idx) if month_idx < 13 else 'год'
+            progress_update(index * 13 + month_idx - 1, f'{dataset} · {var} · {end_year} · {part}',
+                            total=len(atlas_rows) * 13, units='срезов')
             is_annual = (month_idx == 13)
             
             # 1. Готовим данные среза для всех моделей и факта
@@ -455,13 +462,13 @@ def generate_map_atlas(dataset_info, *, geography=None):
                 
                 total_maps += 1
                 
-            print(f"   [{dataset} {var}] {title_time}. Сохранено карт: {len(maps)}")
+            detail_print(f"   [{dataset} {var}] {title_time}. Сохранено карт: {len(maps)}")
 
     print(f"\n   -> Атлас сгенерирован! Создано {total_maps} карт в форматах PNG и TIFF.")
 
 
 def main(*, inputs=None, geography=None, validation=None):
-    print(">>> СТАРТ РАБОТЫ АНАЛИТИЧЕСКОГО МОДУЛЯ <<<\n")
+    detail_print(">>> СТАРТ РАБОТЫ АНАЛИТИЧЕСКОГО МОДУЛЯ <<<\n")
     
     # Шаг 1. Папки
     ANALYTICS_DIR.mkdir(parents=True, exist_ok=True)
@@ -479,13 +486,13 @@ def main(*, inputs=None, geography=None, validation=None):
         for var in RU_VARS:
             path = validation.path(dataset, var)
             try:
-                print(f'   Загрузка {path.name}...')
+                detail_print(f'   Загрузка {path.name}...')
                 df_raw = validation.read(path, dataset)
                 dates = pd.to_datetime(df_raw['Date'])
                 df_raw = df_raw.assign(Date=dates).loc[dates.dt.year.between(*period)]
                 df_pivoted = pivot_forecasts(df_raw)
             except (OSError, KeyError, ValueError) as error:
-                print(f'   CSV {path.name} пропущен: {error}')
+                progress_warning(f'CSV {path.name} пропущен: {error}')
                 continue
             dataset_info[dataset, var] = {
                 'raw': df_raw, 'pivoted': df_pivoted, 'dataset': dataset, 'var': var, 'period': period,
@@ -493,19 +500,23 @@ def main(*, inputs=None, geography=None, validation=None):
     
     # Шаг 3. Отчеты Excel за общий период валидации
     print()
-    generate_excel_reports(dataset_info, validation.evaluation_period)
+    with progress_job('Excel · валидация'):
+        generate_excel_reports(dataset_info, validation.evaluation_period)
     
     # Шаг 3.1 и 3.2. Отчеты Excel только с фактическими данными за весь доступный период
     print()
-    fact_datasets = load_full_fact_data(inputs=inputs)
-    if fact_datasets:
-        generate_fact_only_excel_reports(fact_datasets)
+    with progress_job('Excel · исторические ряды'):
+        fact_datasets = load_full_fact_data(inputs=inputs)
+        if fact_datasets:
+            generate_fact_only_excel_reports(fact_datasets)
     
     if dataset_info:
         print()
-        calculate_and_save_metrics(dataset_info, fact_datasets, validation.evaluation_period)
+        with progress_job('Метрики'):
+            calculate_and_save_metrics(dataset_info, fact_datasets, validation.evaluation_period)
         print()
-        generate_map_atlas(dataset_info, geography=geography)
+        with progress_job('Атлас'):
+            generate_map_atlas(dataset_info, geography=geography)
     
     print(f"\n>>> РАБОТА ЗАВЕРШЕНА! Отчеты и атлас находятся в: {ANALYTICS_DIR} <<<")
 

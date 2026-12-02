@@ -27,6 +27,7 @@ from modules.monthly_features import with_monthly_dates
 from modules.project_settings import (
     ANALYSIS_YEAR, CRU_VERSION, VALIDATION_END_YEAR, cru_csv_path, results_dir,
 )
+from modules.run_progress import detail_print, progress_extra, progress_job, progress_update, progress_warning
 from modules.validation_results import ValidationResults, standalone_validation
 
 # --- КОНСТАНТЫ ПУТЕЙ ---
@@ -155,7 +156,7 @@ def calculate_regional_pcs(df_monthly, param, lon_min=None, lon_max=None, start_
     try:
         pcs, _, _ = fit_eof(matrix, n_components=3)
     except EOFDataUnavailable as error:
-        print(f'        {param}. Пропуск: {error}')
+        progress_warning(f'{param}. Пропуск: {error}')
         return None
     return pcs
 
@@ -167,7 +168,8 @@ def export_historical_eof_series(*, inputs=None):
         ('CRU_CEDA', load_cru_ceda_monthly, 1920, VALIDATION_END_YEAR),
         ('Meteo_RU', load_meteo_ru_monthly, 1960, ANALYSIS_YEAR),
     )
-    for dataset, load_monthly, start_year, end_year in datasets:
+    for index, (dataset, load_monthly, start_year, end_year) in enumerate(datasets):
+        progress_update(index, dataset, total=len(datasets), units='источников')
         print(f'   Обработка {dataset} ({start_year}-{end_year} гг.)...')
         try:
             monthly = load_monthly(inputs=inputs)
@@ -178,7 +180,8 @@ def export_historical_eof_series(*, inputs=None):
         path = EOF_DIR / f'{dataset}_EOF_TimeSeries_{start_year}-{end_year}.xlsx'
         with pd.ExcelWriter(path, engine='openpyxl') as writer:
             for region, lon_min, lon_max in EOF_REGIONS:
-                print(f'      Регион: {region}...')
+                detail_print(f'      Регион: {region}...')
+                progress_extra(region)
                 all_columns = []
                 tables = []
                 for variable in ('DTR', 'Precip'):
@@ -207,7 +210,7 @@ def export_all_components_variance(df, out_path, period):
             try:
                 _, pca, _ = fit_eof(matrix)
             except EOFDataUnavailable as error:
-                print(f'      {region}. Пропуск: {error}')
+                progress_warning(f'{region}. Пропуск: {error}')
                 pd.DataFrame({'Статус': [str(error)]}).to_excel(writer, sheet_name=region, index=False)
                 continue
 
@@ -226,7 +229,7 @@ def export_all_components_variance(df, out_path, period):
 # --- ОСНОВНАЯ ЛОГИКА ---
 
 def main(*, inputs=None, geography=None, validation=None):
-    print(">>> СТАРТ ОБНОВЛЕННОГО МОДУЛЯ ЕОФ (PCA) С СЕЗОНАМИ И ЭКСПОРТОМ <<<\n")
+    detail_print(">>> СТАРТ ОБНОВЛЕННОГО МОДУЛЯ ЕОФ (PCA) С СЕЗОНАМИ И ЭКСПОРТОМ <<<\n")
     
     # Шаг 1. Создание папок
     create_directories()
@@ -276,141 +279,144 @@ def main(*, inputs=None, geography=None, validation=None):
 
     print("\n2. Анализ ЕОФ по сезонам...")
     for item in datasets_config:
-        dataset = item['name']
-        period = validation.period(dataset)
-        if period is None:
-            print(f'   {dataset} | {item["param"]}: нет результата за запрошенный период валидации.')
-            continue
-        period_label = f'{period[0]}-{period[1]}'
-        csv_path = validation.path(dataset, item['param'])
-        print(f"\n   Обработка {item['title_ds']} | {item['title_param']} ({period_label} гг.)...")
+        with progress_job(f"{item['name']} · {item['param']}", 5, 'расчётов'):
+            dataset = item['name']
+            period = validation.period(dataset)
+            if period is None:
+                print(f'   {dataset} | {item["param"]}: нет результата за запрошенный период валидации.')
+                continue
+            period_label = f'{period[0]}-{period[1]}'
+            csv_path = validation.path(dataset, item['param'])
+            detail_print(f"\n   Обработка {item['title_ds']} | {item['title_param']} ({period_label} гг.)...")
         
-        # 1. Загрузка данных
-        try:
-            df = validation.read(csv_path, dataset)
-        except (OSError, ValueError) as error:
-            print(f'   CSV {csv_path.name} пропущен: {error}')
-            continue
-        
-        coords_df = df[['WMO', 'Latitude', 'Longitude']].drop_duplicates(subset=['WMO'])
-        wmo_to_coords = coords_df.set_index('WMO')[['Latitude', 'Longitude']].to_dict('index')
-        matrix = eof_calendar_matrix(df, 'Fact', *period)
-
-        # Определение сезонов
-        seasons_def = {
-            'Winter': {'months': [12, 1, 2], 'name_ru': 'Зима'},
-            'Spring': {'months': [3, 4, 5], 'name_ru': 'Весна'},
-            'Summer': {'months': [6, 7, 8], 'name_ru': 'Лето'},
-            'Autumn': {'months': [9, 10, 11], 'name_ru': 'Осень'}
-        }
-        
-        # Расчет PCA отдельно по сезонам
-        for s_name, s_info in seasons_def.items():
-            print(f"      Разложение для сезона: {s_info['name_ru']}...")
-            season_matrix = matrix.loc[matrix.index.month.isin(s_info['months'])]
+            # 1. Загрузка данных
             try:
-                pcs, pca, stations = fit_eof(season_matrix, n_components=3)
-            except EOFDataUnavailable as error:
-                print(f"        Пропуск ({s_info['name_ru']}): {error}")
+                df = validation.read(csv_path, dataset)
+            except (OSError, ValueError) as error:
+                progress_warning(f'CSV {csv_path.name} пропущен: {error}')
                 continue
-            loadings = pca.components_
-            explained_var = pca.explained_variance_ratio_ * 100
 
-            print(f"        Объясненная дисперсия: ЕОФ-1: {explained_var[0]:.2f}%, ЕОФ-2: {explained_var[1]:.2f}%, ЕОФ-3: {explained_var[2]:.2f}%")
-            
-            # Сохранение дисперсии для отчета
-            variance_results.append({
-                'season': s_info['name_ru'],
-                'ds': item['title_ds'],
-                'param': item['title_param'],
-                'period': period_label,
-                'ev1': explained_var[0],
-                'ev2': explained_var[1],
-                'ev3': explained_var[2]
-            })
-            
-            # Отрисовка графиков временного хода (Principal Components)
-            plt.figure(figsize=(14, 5))
-            plt.plot(pcs.index, pcs['PC-1'], label=f'PC-1 ({explained_var[0]:.2f}%)', color='#1f77b4', linewidth=1.5, marker='o', markersize=3)
-            plt.plot(pcs.index, pcs['PC-2'], label=f'PC-2 ({explained_var[1]:.2f}%)', color='#2ca02c', linewidth=1.5, marker='s', markersize=3)
-            plt.plot(pcs.index, pcs['PC-3'], label=f'PC-3 ({explained_var[2]:.2f}%)', color='#d62728', linewidth=1.5, marker='^', markersize=3)
-            plt.axhline(0, color='black', linestyle='--', linewidth=0.8, alpha=0.7)
-            
-            plt.title(f"Временной ход глав. компонент (PCs) | Сезон: {s_info['name_ru']}\n{item['title_ds']} | {item['title_param']} ({period_label} гг.)", fontsize=12, fontweight='bold')
-            plt.xlabel("Годы", fontsize=10)
-            plt.ylabel("Амплитуда", fontsize=10)
-            plt.legend(loc='upper right', fontsize=10)
-            plt.grid(True, linestyle=':', alpha=0.5)
-            plt.tight_layout()
-            
-            plot_name = f"PC_timeseries_{item['name']}_{item['param']}.png"
-            plt.savefig(EOF_DIR / "plots" / s_name / plot_name, dpi=200)
-            plt.close()
-            
-            # Генерация карт пространственных мод
-            if not HAS_VISUALIZER:
-                continue
-            png_dir = EOF_DIR / "maps_png" / s_name / item['dir_name'] / item['param']
-            tiff_dir = EOF_DIR / "maps_tiff" / s_name / item['dir_name'] / item['param']
-            
-            lats = np.array([wmo_to_coords[wmo]['Latitude'] for wmo in stations])
-            lons = np.array([wmo_to_coords[wmo]['Longitude'] for wmo in stations])
-            
-            located = np.isfinite(lats) & np.isfinite(lons)
-            if not located.any():
-                continue
-            lat_min, lat_max = lats[located].min() - 0.5, lats[located].max() + 0.5
-            lon_min, lon_max = lons[located].min() - 0.5, lons[located].max() + 0.5
-            grid_lat, grid_lon = np.mgrid[lat_min:lat_max:MAP_GRID_STEP, lon_min:lon_max:MAP_GRID_STEP]
-            points = np.column_stack((lats[located], lons[located]))
-            clean_ds = item['title_ds'].replace(' ', '_')
-            saved_maps = 0
-            
-            for m in range(3):
-                eof_num = m + 1
-                vals = loadings[m][located]
-                file_name_base = f"Пространственная_мода_ЕОФ-{eof_num}_{clean_ds}_{item['title_param']}_{s_name}"
-                da = geography.clip_map(interpolate_map(points, vals, grid_lat, grid_lon), file_name_base)
-                if da is None:
+            coords_df = df[['WMO', 'Latitude', 'Longitude']].drop_duplicates(subset=['WMO'])
+            wmo_to_coords = coords_df.set_index('WMO')[['Latitude', 'Longitude']].to_dict('index')
+            matrix = eof_calendar_matrix(df, 'Fact', *period)
+
+            # Определение сезонов
+            seasons_def = {
+                'Winter': {'months': [12, 1, 2], 'name_ru': 'Зима'},
+                'Spring': {'months': [3, 4, 5], 'name_ru': 'Весна'},
+                'Summer': {'months': [6, 7, 8], 'name_ru': 'Лето'},
+                'Autumn': {'months': [9, 10, 11], 'name_ru': 'Осень'}
+            }
+
+            # Расчет PCA отдельно по сезонам
+            for index, (s_name, s_info) in enumerate(seasons_def.items()):
+                progress_update(index, s_info['name_ru'])
+                detail_print(f"      Разложение для сезона: {s_info['name_ru']}...")
+                season_matrix = matrix.loc[matrix.index.month.isin(s_info['months'])]
+                try:
+                    pcs, pca, stations = fit_eof(season_matrix, n_components=3)
+                except EOFDataUnavailable as error:
+                    print(f"        Пропуск ({s_info['name_ru']}): {error}")
                     continue
+                loadings = pca.components_
+                explained_var = pca.explained_variance_ratio_ * 100
 
-                max_abs = max(np.nanmax(np.abs(da.values), initial=0), np.nanmax(np.abs(vals), initial=0)) or 1.0
-                vmin, vmax = -max_abs, max_abs
-                
-                # Отрисовка карты
-                fig, ax = plt.subplots(figsize=(18, 6))
-                
-                if geography.world_map is not None:
-                    geography.world_map.plot(ax=ax, color='#e0e0e0', edgecolor='white', linewidth=0.2, zorder=0)
-                
-                im = plot_interpolated_map(ax, da, points, vals, cmap='coolwarm', vmin=vmin, vmax=vmax)
-                ax.grid(True, linestyle=':', alpha=0.4, color='black', linewidth=0.8, zorder=2)
-                
-                cbar = plt.colorbar(im, ax=ax, fraction=0.015, pad=0.02, shrink=0.7)
-                cbar.set_label("Нагрузка ЕОФ (безразм.)", fontsize=10)
-                
-                title = f"Пространственная мода ЕОФ-{eof_num} | Сезон: {s_info['name_ru']} | {item['title_ds']} | {item['title_param']} ({period_label} гг.)\nДоля объясненной дисперсии: {explained_var[m]:.2f}%"
-                ax.set_title(title, fontsize=12, fontweight='bold', pad=10)
-                ax.set_ylabel("Широта", fontsize=10)
-                
-                ax.set_xlim(lon_min - 10, lon_max + 15)
-                ax.set_ylim(lat_min - 8, lat_max + 12)
-                
+                detail_print(f"        Объясненная дисперсия: ЕОФ-1: {explained_var[0]:.2f}%, ЕОФ-2: {explained_var[1]:.2f}%, ЕОФ-3: {explained_var[2]:.2f}%")
+            
+                # Сохранение дисперсии для отчета
+                variance_results.append({
+                    'season': s_info['name_ru'],
+                    'ds': item['title_ds'],
+                    'param': item['title_param'],
+                    'period': period_label,
+                    'ev1': explained_var[0],
+                    'ev2': explained_var[1],
+                    'ev3': explained_var[2]
+                })
+            
+                # Отрисовка графиков временного хода (Principal Components)
+                plt.figure(figsize=(14, 5))
+                plt.plot(pcs.index, pcs['PC-1'], label=f'PC-1 ({explained_var[0]:.2f}%)', color='#1f77b4', linewidth=1.5, marker='o', markersize=3)
+                plt.plot(pcs.index, pcs['PC-2'], label=f'PC-2 ({explained_var[1]:.2f}%)', color='#2ca02c', linewidth=1.5, marker='s', markersize=3)
+                plt.plot(pcs.index, pcs['PC-3'], label=f'PC-3 ({explained_var[2]:.2f}%)', color='#d62728', linewidth=1.5, marker='^', markersize=3)
+                plt.axhline(0, color='black', linestyle='--', linewidth=0.8, alpha=0.7)
+            
+                plt.title(f"Временной ход глав. компонент (PCs) | Сезон: {s_info['name_ru']}\n{item['title_ds']} | {item['title_param']} ({period_label} гг.)", fontsize=12, fontweight='bold')
+                plt.xlabel("Годы", fontsize=10)
+                plt.ylabel("Амплитуда", fontsize=10)
+                plt.legend(loc='upper right', fontsize=10)
+                plt.grid(True, linestyle=':', alpha=0.5)
                 plt.tight_layout()
-                
-                png_path = png_dir / f"{file_name_base}.png"
-                tiff_path = tiff_dir / f"{file_name_base}.tif"
-                
-                save_map_images(fig, png_path, tiff_path)
+            
+                plot_name = f"PC_timeseries_{item['name']}_{item['param']}.png"
+                plt.savefig(EOF_DIR / "plots" / s_name / plot_name, dpi=200)
                 plt.close()
-                saved_maps += 1
-                
-            print(f"        {s_info['name_ru']}. Сохранено карт: {saved_maps}")
+            
+                # Генерация карт пространственных мод
+                if not HAS_VISUALIZER:
+                    continue
+                png_dir = EOF_DIR / "maps_png" / s_name / item['dir_name'] / item['param']
+                tiff_dir = EOF_DIR / "maps_tiff" / s_name / item['dir_name'] / item['param']
+            
+                lats = np.array([wmo_to_coords[wmo]['Latitude'] for wmo in stations])
+                lons = np.array([wmo_to_coords[wmo]['Longitude'] for wmo in stations])
+            
+                located = np.isfinite(lats) & np.isfinite(lons)
+                if not located.any():
+                    continue
+                lat_min, lat_max = lats[located].min() - 0.5, lats[located].max() + 0.5
+                lon_min, lon_max = lons[located].min() - 0.5, lons[located].max() + 0.5
+                grid_lat, grid_lon = np.mgrid[lat_min:lat_max:MAP_GRID_STEP, lon_min:lon_max:MAP_GRID_STEP]
+                points = np.column_stack((lats[located], lons[located]))
+                clean_ds = item['title_ds'].replace(' ', '_')
+                saved_maps = 0
 
-        variance_path = EOF_DIR / item['variance_filename']
-        if period[1] != validation.end_year:
-            variance_path = variance_path.with_stem(f'{variance_path.stem}_{period_label}')
-        export_all_components_variance(df, variance_path, period)
+                for m in range(3):
+                    eof_num = m + 1
+                    vals = loadings[m][located]
+                    file_name_base = f"Пространственная_мода_ЕОФ-{eof_num}_{clean_ds}_{item['title_param']}_{s_name}"
+                    da = geography.clip_map(interpolate_map(points, vals, grid_lat, grid_lon), file_name_base)
+                    if da is None:
+                        continue
+
+                    max_abs = max(np.nanmax(np.abs(da.values), initial=0), np.nanmax(np.abs(vals), initial=0)) or 1.0
+                    vmin, vmax = -max_abs, max_abs
+                
+                    # Отрисовка карты
+                    fig, ax = plt.subplots(figsize=(18, 6))
+                
+                    if geography.world_map is not None:
+                        geography.world_map.plot(ax=ax, color='#e0e0e0', edgecolor='white', linewidth=0.2, zorder=0)
+                
+                    im = plot_interpolated_map(ax, da, points, vals, cmap='coolwarm', vmin=vmin, vmax=vmax)
+                    ax.grid(True, linestyle=':', alpha=0.4, color='black', linewidth=0.8, zorder=2)
+                
+                    cbar = plt.colorbar(im, ax=ax, fraction=0.015, pad=0.02, shrink=0.7)
+                    cbar.set_label("Нагрузка ЕОФ (безразм.)", fontsize=10)
+                
+                    title = f"Пространственная мода ЕОФ-{eof_num} | Сезон: {s_info['name_ru']} | {item['title_ds']} | {item['title_param']} ({period_label} гг.)\nДоля объясненной дисперсии: {explained_var[m]:.2f}%"
+                    ax.set_title(title, fontsize=12, fontweight='bold', pad=10)
+                    ax.set_ylabel("Широта", fontsize=10)
+                
+                    ax.set_xlim(lon_min - 10, lon_max + 15)
+                    ax.set_ylim(lat_min - 8, lat_max + 12)
+                
+                    plt.tight_layout()
+                
+                    png_path = png_dir / f"{file_name_base}.png"
+                    tiff_path = tiff_dir / f"{file_name_base}.tif"
+                
+                    save_map_images(fig, png_path, tiff_path)
+                    plt.close()
+                    saved_maps += 1
+                
+                detail_print(f"        {s_info['name_ru']}. Сохранено карт: {saved_maps}")
+
+            variance_path = EOF_DIR / item['variance_filename']
+            if period[1] != validation.end_year:
+                variance_path = variance_path.with_stem(f'{variance_path.stem}_{period_label}')
+            progress_update(len(seasons_def), 'дисперсия по регионам')
+            export_all_components_variance(df, variance_path, period)
 
     # Шаг 3. Сохранение отчета по дисперсии
     print("\n3. Сохранение отчета по дисперсии...")
@@ -440,7 +446,8 @@ def main(*, inputs=None, geography=None, validation=None):
     print(f"   -> Отчет успешно сохранен в: {variance_summary_path.name}")
 
     # Шаг 4. Расчет и экспорт исторических временных серий ЕОФ
-    export_historical_eof_series(inputs=inputs)
+    with progress_job('Исторические временные ряды'):
+        export_historical_eof_series(inputs=inputs)
     
     print(f"\n>>> РАБОТА ЗАВЕРШЕНА! Все результаты ЕОФ-анализа находятся в: {EOF_DIR} <<<")
 

@@ -41,7 +41,8 @@ from modules.project_settings import (
     cru_csv_path, forecast_filename, results_dir, validation_filename,
 )
 from modules.prepare_cru import ensure_cru_csv
-from modules.reporting import DualLogger, ForecastSummary
+from modules.reporting import DualLogger, ForecastSummary, report_print
+from modules.run_progress import progress_extra, progress_job, progress_update, stage_cache
 
 # --- СИСТЕМНЫЕ ПУТИ ---
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -61,6 +62,8 @@ LSTM_CODE_HASH = files_digest([Path(__file__), *(MODULES_DIR / name for name in 
 ))])
 LSTM_SEED = 42
 LSTM_BATCH_SIZE = 256
+LSTM_MONTHLY_EPOCHS = 20
+LSTM_ANNUAL_EPOCHS = 15
 LSTM_OPTIMIZER = {'lr': 0.005, 'weight_decay': 1e-4}
 LSTM_HUBER_DELTA = 1.0
 LSTM_MAX_GRAD_NORM = 1.0
@@ -275,6 +278,7 @@ class LSTMFORECASTENGINE(ForecastSummary):
 
         model.train()
         for epoch in range(epochs):
+            progress_extra(f'эпоха {epoch + 1}/{epochs}')
             for bx, by in loader:
                 bx, by = bx.to(self.device), by.to(self.device)
                 optimizer.zero_grad()
@@ -356,8 +360,9 @@ class LSTMFORECASTENGINE(ForecastSummary):
             return False
         timing = metadata['models'].get(LSTM_MODEL_NAME, {}).get('timing')
         print(f'[SKIP] {path.name}')
+        stage_cache()
         if mode == ANNUAL_FORECAST_MODE and not rows.empty:
-            print_monthly_errors(paired_predictions(rows))
+            print_monthly_errors(paired_predictions(rows), emit=report_print)
         self.add_result(
             rows, normals, block, source['dataset'], target, LSTM_MODEL_NAME, timing,
             evaluation_period=period if mode == ANNUAL_FORECAST_MODE else None,
@@ -365,122 +370,127 @@ class LSTMFORECASTENGINE(ForecastSummary):
         return True
 
     def run_standard_forecast(self, target_year, dataset_name, *, force=False):
-        print("\n" + "="*80)
-        print(f" БЛОК 1: ПРОГНОЗ НА МЕСЯЦ ({dataset_name} | Период оценки: {target_year})")
-        print(" Переобучение ежемесячно")
-        print("="*80)
+        report_print("\n" + "="*80)
+        report_print(f" БЛОК 1: ПРОГНОЗ НА МЕСЯЦ ({dataset_name} | Период оценки: {target_year})")
+        report_print(" Переобучение ежемесячно")
+        report_print("="*80)
 
         t_load_start = time.perf_counter()
         df_full, source = self._load_input_snapshot(dataset_name)
         t_load_end = time.perf_counter()
-        print(f"  [Время загрузки данных и базовой предобработки: {t_load_end - t_load_start:.3f} сек]")
+        report_print(f"  [Время загрузки данных и базовой предобработки: {t_load_end - t_load_start:.3f} сек]")
 
         if df_full.empty:
             return
 
         climatology = station_month_climatology(df_full, [target_year])
         evaluation_period = (f'{target_year}-01', f'{target_year}-12')
-        epochs = 20
+        epochs = LSTM_MONTHLY_EPOCHS
         STD_CSV_DIR.mkdir(parents=True, exist_ok=True)
         for target_var in ['DTR', 'Precip']:
-            fname = forecast_filename(dataset_name, target_var, target_year)
-            settings = self._run_settings(epochs)
-            block = f'Стандартный прогноз ({target_year})'
-            if self._reuse(STD_CSV_DIR / fname, evaluation_period, source, settings, MONTHLY_FORECAST_MODE,
-                           target_var, block, climatology, force):
-                continue
-            print(f"\n---> Параметр: {target_var} <---")
-            print(f"\n  * Модель: {LSTM_MODEL_NAME}")
-
-            # Формируем все временные окна
-            X_all, y_all, dates_all, wmo_all, lats_all, lons_all = self._build_sequences(df_full, target_var)
-            has_fact = np.isfinite(y_all)
-
-            all_res_rows = []
-            training = []
-            total_fit_time = 0.0
-            total_pred_time = 0.0
-
-            # Пошаговый помесячный Walk-Forward для 12 месяцев целевого года
-            for month_num in range(1, 13):
-                forecast_date = pd.to_datetime(f"{target_year}-{month_num:02d}-01")
-
-                train_mask = (dates_all < forecast_date) & has_fact
-                test_mask = (dates_all == forecast_date)
-
-                if not np.any(train_mask) or not np.any(test_mask):
+            with progress_job(f'{dataset_name} · {target_var} · помесячно', 12, 'выпусков'):
+                fname = forecast_filename(dataset_name, target_var, target_year)
+                settings = self._run_settings(epochs)
+                block = f'Стандартный прогноз ({target_year})'
+                if self._reuse(STD_CSV_DIR / fname, evaluation_period, source, settings, MONTHLY_FORECAST_MODE,
+                               target_var, block, climatology, force):
                     continue
+                report_print(f"\n---> Параметр: {target_var} <---")
+                report_print(f"\n  * Модель: {LSTM_MODEL_NAME}")
 
-                X_train, y_train = X_all[train_mask], y_all[train_mask]
-                X_test, y_test = X_all[test_mask], y_all[test_mask]
-                test_wmo = wmo_all[test_mask]
-                test_lat = lats_all[test_mask]
-                test_lon = lons_all[test_mask]
+                # Формируем все временные окна
+                X_all, y_all, dates_all, wmo_all, lats_all, lons_all = self._build_sequences(df_full, target_var)
+                has_fact = np.isfinite(y_all)
 
-                # 1. Обучение сети
-                t_fit_start = self._timestamp()
-                model, feat_scaler, y_scaler = self._train_lstm_model(X_train, y_train, target_var, epochs=epochs)
-                t_fit_end = self._timestamp()
-                fit_t = t_fit_end - t_fit_start
-                training.append(training_split(forecast_date, dates_all[train_mask]))
+                all_res_rows = []
+                training = []
+                total_fit_time = 0.0
+                total_pred_time = 0.0
 
-                # 2. Инференс прогноза
-                t_pred_start = self._timestamp()
-                # Сохраняем состав батча, по которому рассчитываются метрики.
-                scored = has_fact[test_mask]
-                preds = np.empty(len(y_test), dtype=np.float32)
-                for batch in (scored, ~scored):
-                    if batch.any():
-                        preds[batch] = self._predict_lstm(
-                            model, feat_scaler, y_scaler, X_test[batch], target_var,
-                        ).reshape(-1)
-                t_pred_end = self._timestamp()
-                pred_t = t_pred_end - t_pred_start
+                # Пошаговый помесячный Walk-Forward для 12 месяцев целевого года
+                for month_num in range(1, 13):
+                    forecast_date = pd.to_datetime(f"{target_year}-{month_num:02d}-01")
+                    progress_update(month_num - 1, f"{forecast_date:%Y-%m}")
 
-                total_fit_time += fit_t
-                total_pred_time += pred_t
+                    train_mask = (dates_all < forecast_date) & has_fact
+                    test_mask = (dates_all == forecast_date)
 
-                # Сохранение результатов шага
-                for i in range(len(preds)):
-                    all_res_rows.append({
-                        'Date': forecast_date.strftime('%Y-%m-%d'),
-                        'WMO': test_wmo[i],
-                        'Latitude': test_lat[i],
-                        'Longitude': test_lon[i],
-                        'Forecast': float(preds[i]),
-                        'Fact': float(y_test[i]),
-                        'Model': LSTM_MODEL_NAME,
-                        'Target_Var': target_var
-                    })
+                    if not np.any(train_mask) or not np.any(test_mask):
+                        continue
 
-            df_out = pd.DataFrame(all_res_rows, columns=FORECAST_COLUMNS)
-            # Сохранение CSV
-            df_out = df_out.round({'Forecast': 4, 'Fact': 4})
-            mark_prediction_source(df_out, dataset_name)
-            models = self._model_metadata(X_all.shape[2], 1, epochs, training)
-            timing = ForecastTimings(total_fit_time, total_pred_time).record(len(df_out))
-            timing['device'] = str(self.device)
-            models[LSTM_MODEL_NAME]['timing'] = timing
-            save_forecast_result(
-                STD_CSV_DIR / fname, df_out, source=source, mode=MONTHLY_FORECAST_MODE, target=target_var,
-                evaluation_period=evaluation_period, models=models, run_settings=settings,
-            )
-            self.add_result(df_out, climatology, block, dataset_name, target_var, LSTM_MODEL_NAME, timing)
+                    X_train, y_train = X_all[train_mask], y_all[train_mask]
+                    X_test, y_test = X_all[test_mask], y_all[test_mask]
+                    test_wmo = wmo_all[test_mask]
+                    test_lat = lats_all[test_mask]
+                    test_lon = lons_all[test_mask]
+
+                    # 1. Обучение сети
+                    t_fit_start = self._timestamp()
+                    model, feat_scaler, y_scaler = self._train_lstm_model(X_train, y_train, target_var, epochs=epochs)
+                    t_fit_end = self._timestamp()
+                    fit_t = t_fit_end - t_fit_start
+                    training.append(training_split(forecast_date, dates_all[train_mask]))
+
+                    # 2. Инференс прогноза
+                    t_pred_start = self._timestamp()
+                    # Сохраняем состав батча, по которому рассчитываются метрики.
+                    scored = has_fact[test_mask]
+                    preds = np.empty(len(y_test), dtype=np.float32)
+                    for batch in (scored, ~scored):
+                        if batch.any():
+                            preds[batch] = self._predict_lstm(
+                                model, feat_scaler, y_scaler, X_test[batch], target_var,
+                            ).reshape(-1)
+                    t_pred_end = self._timestamp()
+                    pred_t = t_pred_end - t_pred_start
+
+                    total_fit_time += fit_t
+                    total_pred_time += pred_t
+
+                    # Сохранение результатов шага
+                    for i in range(len(preds)):
+                        all_res_rows.append({
+                            'Date': forecast_date.strftime('%Y-%m-%d'),
+                            'WMO': test_wmo[i],
+                            'Latitude': test_lat[i],
+                            'Longitude': test_lon[i],
+                            'Forecast': float(preds[i]),
+                            'Fact': float(y_test[i]),
+                            'Model': LSTM_MODEL_NAME,
+                            'Target_Var': target_var
+                        })
+
+                    progress_update(month_num, f"{forecast_date:%Y-%m} · готово")
+
+                df_out = pd.DataFrame(all_res_rows, columns=FORECAST_COLUMNS)
+                # Сохранение CSV
+                df_out = df_out.round({'Forecast': 4, 'Fact': 4})
+                mark_prediction_source(df_out, dataset_name)
+                models = self._model_metadata(X_all.shape[2], 1, epochs, training)
+                timing = ForecastTimings(total_fit_time, total_pred_time).record(len(df_out))
+                timing['device'] = str(self.device)
+                models[LSTM_MODEL_NAME]['timing'] = timing
+                save_forecast_result(
+                    STD_CSV_DIR / fname, df_out, source=source, mode=MONTHLY_FORECAST_MODE, target=target_var,
+                    evaluation_period=evaluation_period, models=models, run_settings=settings,
+                )
+                self.add_result(df_out, climatology, block, dataset_name, target_var, LSTM_MODEL_NAME, timing)
+                print(f"  Сохранено · {fname}")
 
 
     # ==========================================================================
     # 2. ДОЛГОСРОЧНАЯ ВАЛИДАЦИЯ
     # ==========================================================================
     def run_validation(self, split_year, dataset_name, end_year=VALIDATION_END_YEAR, *, force=False):
-        print("\n" + "="*80)
-        print(f" БЛОК 2: ПРЯМОЙ ПРОГНОЗ НА 12 МЕСЯЦЕВ ({dataset_name} | Период оценки: {split_year}-{end_year})")
-        print(" Переобучение ежегодно")
-        print("="*80)
+        report_print("\n" + "="*80)
+        report_print(f" БЛОК 2: ПРЯМОЙ ПРОГНОЗ НА 12 МЕСЯЦЕВ ({dataset_name} | Период оценки: {split_year}-{end_year})")
+        report_print(" Переобучение ежегодно")
+        report_print("="*80)
 
         t_load_start = time.perf_counter()
         df_full, source = self._load_input_snapshot(dataset_name)
         t_load_end = time.perf_counter()
-        print(f"  [Время загрузки данных и базовой предобработки: {t_load_end - t_load_start:.3f} сек]")
+        report_print(f"  [Время загрузки данных и базовой предобработки: {t_load_end - t_load_start:.3f} сек]")
 
         if df_full.empty:
             return
@@ -493,65 +503,70 @@ class LSTMFORECASTENGINE(ForecastSummary):
 
         climatology = station_month_climatology(df_full, test_years)
         evaluation_period = (f'{split_year}-01', f'{end_year}-12')
-        epochs = 15
+        epochs = LSTM_ANNUAL_EPOCHS
         history = df_full.loc[df_full['Year'] < final_year]
         VAL_CSV_DIR.mkdir(parents=True, exist_ok=True)
         for target_var in ['DTR', 'Precip']:
-            fname = validation_filename(dataset_name, target_var, split_year, final_year)
-            settings = self._run_settings(epochs)
-            block = f'Валидация ({split_year}-{final_year})'
-            if self._reuse(VAL_CSV_DIR / fname, evaluation_period, source, settings, ANNUAL_FORECAST_MODE,
-                           target_var, block, climatology, force):
-                continue
-            print(f"\n---> Параметр: {target_var} <---")
-            print(f"\n  * Модель: {LSTM_MODEL_NAME}")
-
-            X_all, _, dates, wmo, lat, lon = self._build_sequences(history, target_var, annual=True)
-            anchors = pd.DataFrame({'Date': dates, 'WMO': wmo, 'Latitude': lat, 'Longitude': lon})
-            targets = annual_targets(df_full, anchors, target_var).astype(np.float32)
-
-            results = []
-            training = []
-            total_fit_time = 0.0
-            total_pred_time = 0.0
-
-            for train_mask, test_mask in annual_splits(anchors, targets, test_years):
-                if not np.any(train_mask) or not np.any(test_mask):
+            with progress_job(f'{dataset_name} · {target_var} · по годам', len(test_years), 'выпусков'):
+                fname = validation_filename(dataset_name, target_var, split_year, final_year)
+                settings = self._run_settings(epochs)
+                block = f'Валидация ({split_year}-{final_year})'
+                if self._reuse(VAL_CSV_DIR / fname, evaluation_period, source, settings, ANNUAL_FORECAST_MODE,
+                               target_var, block, climatology, force):
                     continue
+                report_print(f"\n---> Параметр: {target_var} <---")
+                report_print(f"\n  * Модель: {LSTM_MODEL_NAME}")
 
-                t_fit_start = self._timestamp()
-                model, feat_scaler, y_scaler = self._train_lstm_model(
-                    X_all[train_mask], targets[train_mask], target_var, epochs=epochs,
+                X_all, _, dates, wmo, lat, lon = self._build_sequences(history, target_var, annual=True)
+                anchors = pd.DataFrame({'Date': dates, 'WMO': wmo, 'Latitude': lat, 'Longitude': lon})
+                targets = annual_targets(df_full, anchors, target_var).astype(np.float32)
+
+                results = []
+                training = []
+                total_fit_time = 0.0
+                total_pred_time = 0.0
+
+                for index, (train_mask, test_mask) in enumerate(annual_splits(anchors, targets, test_years)):
+                    progress_update(index, str(test_years[index]))
+                    if not np.any(train_mask) or not np.any(test_mask):
+                        continue
+
+                    t_fit_start = self._timestamp()
+                    model, feat_scaler, y_scaler = self._train_lstm_model(
+                        X_all[train_mask], targets[train_mask], target_var, epochs=epochs,
+                    )
+                    total_fit_time += self._timestamp() - t_fit_start
+                    training.append(training_split(dates[test_mask][0], dates[train_mask], horizon_months=targets.shape[1]))
+
+                    t_pred_start = self._timestamp()
+                    preds = self._predict_lstm(model, feat_scaler, y_scaler, X_all[test_mask], target_var)
+                    total_pred_time += self._timestamp() - t_pred_start
+                    results.append(annual_prediction_rows(
+                        anchors.loc[test_mask], preds, targets[test_mask], LSTM_MODEL_NAME, target_var,
+                    ))
+
+                    progress_update(index + 1, f"{test_years[index]} · готово")
+
+                df_out = pd.concat(results, ignore_index=True) if results else pd.DataFrame(columns=FORECAST_COLUMNS)
+                # Сохранение CSV
+                df_out = df_out.reindex(columns=FORECAST_COLUMNS).round({'Forecast': 4, 'Fact': 4})
+                df_out['Forecast_Mode'] = ANNUAL_FORECAST_MODE
+                mark_prediction_source(df_out, dataset_name)
+                models = self._model_metadata(X_all.shape[2], targets.shape[1], epochs, training)
+                timing = ForecastTimings(total_fit_time, total_pred_time).record(len(df_out))
+                timing['device'] = str(self.device)
+                models[LSTM_MODEL_NAME]['timing'] = timing
+                save_forecast_result(
+                    VAL_CSV_DIR / fname, df_out, source=source, mode=ANNUAL_FORECAST_MODE, target=target_var,
+                    evaluation_period=evaluation_period, models=models, run_settings=settings,
                 )
-                total_fit_time += self._timestamp() - t_fit_start
-                training.append(training_split(dates[test_mask][0], dates[train_mask], horizon_months=targets.shape[1]))
-
-                t_pred_start = self._timestamp()
-                preds = self._predict_lstm(model, feat_scaler, y_scaler, X_all[test_mask], target_var)
-                total_pred_time += self._timestamp() - t_pred_start
-                results.append(annual_prediction_rows(
-                    anchors.loc[test_mask], preds, targets[test_mask], LSTM_MODEL_NAME, target_var,
-                ))
-
-            df_out = pd.concat(results, ignore_index=True) if results else pd.DataFrame(columns=FORECAST_COLUMNS)
-            # Сохранение CSV
-            df_out = df_out.reindex(columns=FORECAST_COLUMNS).round({'Forecast': 4, 'Fact': 4})
-            df_out['Forecast_Mode'] = ANNUAL_FORECAST_MODE
-            mark_prediction_source(df_out, dataset_name)
-            models = self._model_metadata(X_all.shape[2], targets.shape[1], epochs, training)
-            timing = ForecastTimings(total_fit_time, total_pred_time).record(len(df_out))
-            timing['device'] = str(self.device)
-            models[LSTM_MODEL_NAME]['timing'] = timing
-            save_forecast_result(
-                VAL_CSV_DIR / fname, df_out, source=source, mode=ANNUAL_FORECAST_MODE, target=target_var,
-                evaluation_period=evaluation_period, models=models, run_settings=settings,
-            )
-            if not df_out.empty:
-                print_monthly_errors(paired_predictions(df_out))
-            self.add_result(
-                df_out, climatology, block, dataset_name, target_var, LSTM_MODEL_NAME, timing,
-                evaluation_period=evaluation_period,
-            )
+                if not df_out.empty:
+                    print_monthly_errors(paired_predictions(df_out), emit=report_print)
+                self.add_result(
+                    df_out, climatology, block, dataset_name, target_var, LSTM_MODEL_NAME, timing,
+                    evaluation_period=evaluation_period,
+                )
+                print(f"  Сохранено · {fname}")
 
 
 def main(*, force=False, inputs=None, no_cudnn=False):
@@ -571,9 +586,9 @@ def main(*, force=False, inputs=None, no_cudnn=False):
         if cuda_available:
             print('cuDNN включён.' if torch.backends.cudnn.enabled else 'cuDNN отключён.')
 
-        print("="*100)
-        print("      ОТЧЕТ ПО ВРЕМЕНИ ОБУЧЕНИЯ, СКОРОСТИ ВЫЧИСЛЕНИЙ И ТОЧНОСТИ МОДЕЛЕЙ ПРОГНОЗИРОВАНИЯ (LSTM)")
-        print("="*100)
+        report_print("="*100)
+        report_print("      ОТЧЕТ ПО ВРЕМЕНИ ОБУЧЕНИЯ, СКОРОСТИ ВЫЧИСЛЕНИЙ И ТОЧНОСТИ МОДЕЛЕЙ ПРОГНОЗИРОВАНИЯ (LSTM)")
+        report_print("="*100)
 
         # 1. Проверка ETL (исходных данных)
         meteo_file, _ = meteo_input_files(PROJECT_DIR)

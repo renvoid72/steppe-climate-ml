@@ -596,7 +596,7 @@ class ForecastCacheFreshnessTest(unittest.TestCase):
             stages.assert_called_with(
                 force=True, inputs=ANY, build_station_map=True, geography=ANY, validation=ANY, lstm_no_cudnn=False,
             )
-            tune.assert_called_once_with([], inputs=ANY)
+            tune.assert_called_once_with(['--mlp-workers', str(main.DEFAULT_MLP_WORKERS)], inputs=ANY)
             self.assertIsNot(tune.call_args.kwargs['inputs'], stages.call_args.kwargs['inputs'])
             self.assertEqual(
                 [call.args[1] for call in read_monthly.call_args_list],
