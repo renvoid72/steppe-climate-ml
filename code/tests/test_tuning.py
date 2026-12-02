@@ -118,6 +118,26 @@ class TuningTest(TestCase):
         self.assertEqual(result['n_months'], 1)
         self.assertEqual(result['n_station_months'], 1)
 
+    def test_parallel_annual_mlp_keeps_candidate_and_release_order(self):
+        source = pd.concat([monthly_data(1980, 1989).assign(WMO=i) for i in range(3)], ignore_index=True)
+        splits = prepare_tuning_splits(source, ANNUAL_FORECAST_MODE, (1987, 1988, 1989))
+        candidates = [
+            {'hidden_layer_sizes': (4,), 'alpha': alpha, 'max_iter': 4}
+            for alpha in (0.1, 1)
+        ]
+        results, recorded = [], []
+        for workers in (1, 2):
+            diagnostics = MlpDiagnostics()
+            results.append(select_parameters(
+                splits('Precip'), 'Precip', MLP, candidates, diagnostics=diagnostics,
+                mode=ANNUAL_FORECAST_MODE, dataset='CRU_CEDA', mlp_workers=workers,
+            ))
+            recorded.append([(fit['release'], fit['parameters']['alpha'], fit['n_iter_']) for fit in diagnostics.fits])
+        first, second = results
+        self.assertAlmostEqual(first.pop('score'), second.pop('score'), places=10)
+        self.assertEqual(first, second)
+        self.assertEqual(*recorded)
+
 
 class MlpDiagnosticsTest(TestCase):
     def setUp(self):

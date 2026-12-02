@@ -42,6 +42,7 @@ class MeteoPrecipitationTest(unittest.TestCase):
 
         with (
             patch.object(main, 'PROJECT_DIR', self.base_dir),
+            patch.object(main, 'RESULTS_DIR', self.base_dir),
             patch.object(main, 'ensure_cru_csv') as prepare_cru,
             self.assertLogs('modules.meteo_loader', level='ERROR') as messages,
             self.assertRaises(FileNotFoundError),

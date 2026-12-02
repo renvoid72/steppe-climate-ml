@@ -9,6 +9,7 @@
   и не потеряется при сохранении.
 """
 import logging
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +17,12 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 import pandas as pd
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    __package__ = 'modules'
+
+from .run_progress import detail_print, progress_update
 
 logger = logging.getLogger(__name__)
 
@@ -196,7 +203,8 @@ class SteppeClimateLoader:
         
         for wmo_id, row in self.target_stations.iterrows():
             count += 1
-            print(f"  [{count}/{total}] {row['name']} ({wmo_id})...", end=" ", flush=True)
+            progress_update(count - 1, f"{row['name']} ({wmo_id})", total=total, units='станций')
+            detail_print(f"  [{count}/{total}] {row['name']} ({wmo_id})...", end=" ", flush=True)
             
             df = pd.DataFrame()
             download_success = False
@@ -215,12 +223,12 @@ class SteppeClimateLoader:
                                        wmo_id, MAX_RETRIES, error)
             
             if not download_success:
-                print(" -> ПРОПУСК")
+                detail_print(" -> ПРОПУСК")
                 continue
 
             try:
                 if df.empty or len(df) < 3650:
-                    print("Мало данных -> Skip")
+                    detail_print("Мало данных -> Skip")
                     continue
                 
                 has_dtr = df['tmin'].notna() & df['tmax'].notna()
@@ -259,9 +267,9 @@ class SteppeClimateLoader:
                         'Lat': round(row['latitude'], 4),
                         'Lon': round(row['longitude'], 4)
                     })
-                    print("ОК")
+                    detail_print("ОК")
                 else:
-                    print("Пусто после очистки -> Skip")
+                    detail_print("Пусто после очистки -> Skip")
 
             except Exception as error:
                 logger.warning('METEO_RU, станция %s: ошибка обработки, станция пропущена: %s', wmo_id, error)
@@ -301,9 +309,9 @@ class SteppeClimateLoader:
                 (staging / path.name).replace(path)
         
         # ПРОВЕРКА: Выводим первые 5 строк в консоль, чтобы ты увидел, что WMO на месте
-        print("\n--- ПРОВЕРКА (Первые 5 строк) ---")
-        print(self.final_data.head()[cols_order].to_string(index=False, header=False))
-        print("---------------------------------\n")
+        detail_print("\n--- ПРОВЕРКА (Первые 5 строк) ---")
+        detail_print(self.final_data.head()[cols_order].to_string(index=False, header=False))
+        detail_print("---------------------------------\n")
         
         print(f"  -> Данные сохранены: {self.file_data}")
         print(f"  -> Координаты сохранены: {self.file_coords}")
@@ -486,6 +494,7 @@ class SteppeClimateLoader:
             ('сохранение наблюдений', self.step_4_save),
         ):
             try:
+                progress_update(detail=stage, total=0)
                 step()
             except Exception as error:
                 logger.error('Критический сбой METEO_RU, %s: %s', stage, error)

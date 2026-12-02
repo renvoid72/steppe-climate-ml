@@ -51,14 +51,14 @@ def annual_prediction_rows(anchors, predictions, facts, model_name, target_var):
     return rows
 
 
-def print_monthly_errors(paired):
+def print_monthly_errors(paired, *, emit=print):
     """Показывает MAE и покрытие по каждому горизонту годового прогноза."""
-    print('    MAE по горизонтам для пар «станция — месяц»')
+    emit('    MAE по горизонтам для пар «станция — месяц»')
     abs_errors = (paired['Forecast'] - paired['Fact']).abs()
     scores = abs_errors.groupby(paired['Date'].dt.month).agg(['mean', 'size'])
     scores = scores.reindex(FORECAST_MONTHS)
     for month, (mae, count) in scores.iterrows():
         if pd.isna(count):
-            print(f'    Месяц {month:02d}: нет пар с фактом')
+            emit(f'    Месяц {month:02d}: нет пар с фактом')
         else:
-            print(f'    Месяц {month:02d}: MAE={mae:.4f}, пар с фактом: {int(count)}')
+            emit(f'    Месяц {month:02d}: MAE={mae:.4f}, пар с фактом: {int(count)}')

@@ -151,9 +151,26 @@ _LSTM_COVERAGE_REPORT_MIGRATION = {
 }
 
 
+# Прогресс и порядок выполнения независимых выпусков (#79) сохраняют прогнозы.
+# Совместимость с проверенными версиями ограничена вариантами LF и CRLF.
+_RUN_PROGRESS_MIGRATION = {
+    '79d273795d389224fbee2b8d5359f5bd77a33a9333fddf6071127973eda3bf8c':
+        '1e1281e30dbb777043f96d9ce123cb618c961d0a3758cc165532b8ae3ab4bc6b',
+    '3f5f4146d262833159b033399d9f988a7209141751536f7206d62f21362bda16':
+        'ea081c360f61b8c812865d1ac648dcf69f9740aaefba37a3de80d8f3afeda0e1',
+    '5d908b805cc7b6684ebfaf6110835163e3cd9c10fb2d6a677633ceda2f5c077e':
+        'c676c92f5aab2e85b0308d483c9a2b66ecc3affe84a1f2d4fc2cf7158b71cfd3',
+    'df91e5744186c36f396178664bf92962e314e99fed5522a78c546ff7b6ddae08':
+        '5d229a4069876b0cef2b7debbb1c316c8b1257d9cbae4aafac1ef28df0054bc6',
+}
+
+
 def compatible_code_hashes(current):
     hashes = [current]
-    for migration in (_LSTM_COVERAGE_REPORT_MIGRATION, _STATION_MAP_MIGRATION, _INPUT_REUSE_MIGRATION, _TIMING_MIGRATION):
+    for migration in (
+        _RUN_PROGRESS_MIGRATION, _LSTM_COVERAGE_REPORT_MIGRATION, _STATION_MAP_MIGRATION,
+        _INPUT_REUSE_MIGRATION, _TIMING_MIGRATION,
+    ):
         previous = migration.get(hashes[-1])
         if previous is not None:
             hashes.append(previous)

@@ -9,6 +9,7 @@ import warnings
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.neural_network import MLPRegressor
 
+from .run_progress import detail_print, progress_warning
 
 class MlpDiagnostics:
     def __init__(self):
@@ -61,5 +62,6 @@ class MlpDiagnostics:
             temporary_path = Path(temp_dir) / path.name
             temporary_path.write_text(content + '\n', encoding='utf-8')
             temporary_path.replace(path)
-        print(f'  MLP достигла лимита в {limits} из {total} обучений, предупреждений в {warnings_count} обучениях.')
-        print(f'  Диагностика MLP сохранена в {path}')
+        emit = progress_warning if limits or warnings_count else detail_print
+        emit(f'MLP достигла лимита в {limits} из {total} обучений, предупреждений в {warnings_count} обучениях.')
+        detail_print(f'  Диагностика MLP сохранена в {path}')
