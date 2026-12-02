@@ -142,9 +142,18 @@ _STATION_MAP_MIGRATION = {
 }
 
 
+# Покрытие в текстовом отчёте LSTM (#77) не меняет обучение и прогноз.
+_LSTM_COVERAGE_REPORT_MIGRATION = {
+    'c676c92f5aab2e85b0308d483c9a2b66ecc3affe84a1f2d4fc2cf7158b71cfd3':
+        '73bb707006ada9884c500618c78d8df08b6003d2ff8ffe06a4d396fe0fa8ebcb',
+    '5d229a4069876b0cef2b7debbb1c316c8b1257d9cbae4aafac1ef28df0054bc6':
+        '421bb7b8af294e08f9196e9702103c8d05588ddaf2a3ae8f5a7b380f3a543e2b',
+}
+
+
 def compatible_code_hashes(current):
     hashes = [current]
-    for migration in (_STATION_MAP_MIGRATION, _INPUT_REUSE_MIGRATION, _TIMING_MIGRATION):
+    for migration in (_LSTM_COVERAGE_REPORT_MIGRATION, _STATION_MAP_MIGRATION, _INPUT_REUSE_MIGRATION, _TIMING_MIGRATION):
         previous = migration.get(hashes[-1])
         if previous is not None:
             hashes.append(previous)

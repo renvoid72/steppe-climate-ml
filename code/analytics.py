@@ -4,7 +4,7 @@
 Задачи:
 1. Создание структуры директорий.
 2. Чтение данных долгосрочной валидации за общий период.
-3. Группировка по макрорегионам России и сохранение 4 Excel-файлов (с двумя таблицами бок о бок на 5 вкладках).
+3. Сохранение региональных таблиц и покрытия валидации в Excel.
 4. Расчет статистических метрик точности моделей (R2, MAE, RMSE) по всей зоне степей.
 5. Генерация атласа карт за общий расчётный год с динамической шкалой и кубической интерполяцией.
 """
@@ -19,7 +19,8 @@ import matplotlib.pyplot as plt
 
 from modules.forecast_engine import prepare_monthly_forecast_data
 from modules.forecast_metrics import (
-    calculate_climatology_comparison, format_forecast_metrics, regional_forecast_summary, station_month_climatology,
+    calculate_climatology_comparison, format_forecast_metrics, paired_predictions, regional_forecast_summary,
+    station_month_climatology,
 )
 from modules.annual_forecast import FORECAST_MONTHS
 from modules.cru_loader import load_monthly_cru
@@ -27,7 +28,7 @@ from modules.meteo_loader import load_monthly_meteo, meteo_input_files
 from modules.project_settings import (
     ANALYSIS_YEAR, CRU_VERSION, cru_csv_path, results_dir,
 )
-from modules.validation_results import ValidationResults, standalone_validation
+from modules.validation_results import ValidationResults, format_validation_coverage, standalone_validation
 
 # --- КОНСТАНТЫ ПУТЕЙ ---
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -78,25 +79,6 @@ RU_MODELS_TITLE = {
 }
 
 
-def create_directories():
-    """Создает структуру папок для отчетов и карт."""
-    print("1. Создание структуры папок...")
-    folders = [
-        ANALYTICS_DIR,
-        ANALYTICS_DIR / "maps_png" / "meteo_ru" / "DTR",
-        ANALYTICS_DIR / "maps_png" / "meteo_ru" / "Precip",
-        ANALYTICS_DIR / "maps_png" / "cru_ceda" / "DTR",
-        ANALYTICS_DIR / "maps_png" / "cru_ceda" / "Precip",
-        ANALYTICS_DIR / "maps_tiff" / "meteo_ru" / "DTR",
-        ANALYTICS_DIR / "maps_tiff" / "meteo_ru" / "Precip",
-        ANALYTICS_DIR / "maps_tiff" / "cru_ceda" / "DTR",
-        ANALYTICS_DIR / "maps_tiff" / "cru_ceda" / "Precip",
-    ]
-    for folder in folders:
-        folder.mkdir(parents=True, exist_ok=True)
-    print("   -> Папки успешно созданы.")
-
-
 def get_macroregion(lon):
     """Определяет макрорегион России на основе долготы."""
     if lon < 60:
@@ -140,8 +122,8 @@ def aggregate_annual_forecasts(monthly, group_columns, target_var):
     return aggregate.where(groups.count().eq(len(FORECAST_MONTHS))).dropna(subset=['Fact']).reset_index()
 
 
-def generate_excel_reports(dataset_info):
-    """Генерирует Excel-отчеты с 5 листами и 2 таблицами бок о бок."""
+def generate_excel_reports(dataset_info, evaluation_period):
+    """Сохраняет региональные таблицы и покрытие валидации по моделям."""
     print("3. Генерация Excel-отчетов по валидации...")
     
     regions_config = [
@@ -182,6 +164,16 @@ def generate_excel_reports(dataset_info):
 
                 monthly_table.to_excel(writer, sheet_name=sheet_name, index=False)
                 annual_table.to_excel(writer, sheet_name=sheet_name, startcol=len(monthly_columns) + 1, index=False)
+
+            coverage_rows = []
+            for model, predictions in raw.groupby('Model', sort=False):
+                dates = paired_predictions(predictions)['Date']
+                coverage, missing = format_validation_coverage(dates, evaluation_period, include_missing=True).splitlines()
+                coverage_rows.append((model, coverage, missing.removeprefix('Месяцы без пар: ')))
+            coverage_table = pd.DataFrame(coverage_rows, columns=['Модель', 'Покрытие', 'Месяцы без пар'])
+            coverage_table.to_excel(writer, sheet_name='Покрытие', index=False)
+            for column, width in [('A', 24), ('B', 86), ('C', 48)]:
+                writer.sheets['Покрытие'].column_dimensions[column].width = width
 
     print("   -> Отчеты Excel успешно сохранены.")
 
@@ -277,7 +269,7 @@ def generate_fact_only_excel_reports(fact_datasets):
 
 
 
-def calculate_and_save_metrics(raw_datasets, fact_datasets):
+def calculate_and_save_metrics(raw_datasets, fact_datasets, evaluation_period):
     """Рассчитывает метрики по периодам валидации и сохраняет их в metrics_summary.txt."""
     print("4. Расчет общих метрик точности моделей...")
     output_path = ANALYTICS_DIR / "metrics_summary.txt"
@@ -300,7 +292,7 @@ def calculate_and_save_metrics(raw_datasets, fact_datasets):
                 )
             climatology = climatologies[dataset]
             
-            f.write(f"ДАТАСЕТ: {dataset} | ПОКАЗАТЕЛЬ: {var} | ПЕРИОД: {start_year}-{end_year} гг.\n")
+            f.write(f"ДАТАСЕТ: {dataset} | ПОКАЗАТЕЛЬ: {var} | ПЕРИОД CSV: {start_year}-{end_year} гг.\n")
             f.write("-" * 60 + "\n")
             if climatology is None:
                 f.write("Для сравнения с климатологией нужны исходные месячные ряды.\n")
@@ -308,6 +300,9 @@ def calculate_and_save_metrics(raw_datasets, fact_datasets):
             rows = []
             for model in FORECAST_MODELS:
                 predictions = df_raw.loc[df_raw['Model'] == model]
+                dates = paired_predictions(predictions)['Date']
+                coverage = format_validation_coverage(dates, evaluation_period, include_missing=True)
+                f.write(f'{model}\n{coverage}\n')
                 metrics = calculate_climatology_comparison(predictions, climatology, var)
                 rows.extend({'Модель': model, **row} for row in metrics)
             f.write(format_forecast_metrics(rows) + "\n\n")
@@ -317,12 +312,33 @@ def calculate_and_save_metrics(raw_datasets, fact_datasets):
 
 
 def generate_map_atlas(dataset_info, *, geography=None):
-    """Генерирует атлас за последний год долгосрочной валидации."""
+    """Строит атлас за последний год с общим месяцем у доступных рядов."""
     print("5. Запуск генерации атласа карт...")
     
     if not HAS_VISUALIZER:
         print("ОШИБКА: Визуализатор не найден. Пропуск карт.")
         return
+
+    atlas_rows = []
+    common_months = None
+    for info in dataset_info.values():
+        pivoted = info['pivoted']
+        located = np.isfinite(pivoted[['Latitude', 'Longitude', 'Fact']]).all(axis=1)
+        has_forecast = np.isfinite(pivoted[list(FORECAST_MODELS)]).any(axis=1)
+        usable = pivoted.loc[located & has_forecast & pivoted['Year'].between(*info['period'])]
+        months = pd.PeriodIndex(usable['Date'], freq='M').unique()
+        common_months = months if common_months is None else common_months.intersection(months)
+        atlas_rows.append((info, usable))
+
+    if common_months is None or common_months.empty:
+        print('   Атлас пропущен. Нет общего месяца с парами «факт — прогноз» и координатами.')
+        return
+
+    end_year = common_months.max().year
+    sources = list(dict.fromkeys(info['dataset'] for info, _ in atlas_rows))
+    if len(sources) == 1:
+        print('   Для сравнения нужны CSV обоих источников. Атлас строится по доступному источнику.')
+    print(f'   Год атласа — {end_year}. Источники — {", ".join(sources)}.')
 
     if geography is None:
         geography = MapGeography(PROJECT_DIR)
@@ -330,17 +346,16 @@ def generate_map_atlas(dataset_info, *, geography=None):
 
     total_maps = 0
 
-    for info in dataset_info.values():
-        pivoted_df = info['pivoted']
-        pivoted_df = pivoted_df.loc[np.isfinite(pivoted_df[['Latitude', 'Longitude']]).all(axis=1)]
+    for info, pivoted_df in atlas_rows:
         var = info['var']
         dataset = info['dataset']
-        end_year = info['period'][1]
         
-        # Папки выхода для конкретного датасета и показателя
         dataset_folder = "meteo_ru" if dataset == 'METEO_RU' else "cru_ceda"
-        png_dir = ANALYTICS_DIR / "maps_png" / dataset_folder / var
-        tiff_dir = ANALYTICS_DIR / "maps_tiff" / dataset_folder / var
+        atlas_path = Path(str(end_year)) / dataset_folder / var
+        png_dir = ANALYTICS_DIR / 'maps_png' / atlas_path
+        tiff_dir = ANALYTICS_DIR / 'maps_tiff' / atlas_path
+        for folder in (png_dir, tiff_dir):
+            folder.mkdir(parents=True, exist_ok=True)
 
         # Настройки палитры
         cmap = 'plasma' if var == 'DTR' else 'YlGnBu'
@@ -348,9 +363,6 @@ def generate_map_atlas(dataset_info, *, geography=None):
         ru_var_title = RU_VARS[var]
 
         df_target_year = pivoted_df[pivoted_df['Year'] == end_year].copy()
-        if df_target_year.empty:
-            print(f"   ВНИМАНИЕ: Нет данных за {end_year} год для {dataset}_{var}!")
-            continue
 
         # Определяем границы сетки по координатам всех станций этого датасета
         lat_min, lat_max = pivoted_df['Latitude'].min() - 0.5, pivoted_df['Latitude'].max() + 0.5
@@ -452,7 +464,7 @@ def main(*, inputs=None, geography=None, validation=None):
     print(">>> СТАРТ РАБОТЫ АНАЛИТИЧЕСКОГО МОДУЛЯ <<<\n")
     
     # Шаг 1. Папки
-    create_directories()
+    ANALYTICS_DIR.mkdir(parents=True, exist_ok=True)
     
     # Шаг 2. Загрузка исходных CSV
     print("\n2. Загрузка исходных данных долгосрочной валидации...")
@@ -481,7 +493,7 @@ def main(*, inputs=None, geography=None, validation=None):
     
     # Шаг 3. Отчеты Excel за общий период валидации
     print()
-    generate_excel_reports(dataset_info)
+    generate_excel_reports(dataset_info, validation.evaluation_period)
     
     # Шаг 3.1 и 3.2. Отчеты Excel только с фактическими данными за весь доступный период
     print()
@@ -491,7 +503,7 @@ def main(*, inputs=None, geography=None, validation=None):
     
     if dataset_info:
         print()
-        calculate_and_save_metrics(dataset_info, fact_datasets)
+        calculate_and_save_metrics(dataset_info, fact_datasets, validation.evaluation_period)
         print()
         generate_map_atlas(dataset_info, geography=geography)
     

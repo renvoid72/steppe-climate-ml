@@ -358,7 +358,10 @@ class LSTMFORECASTENGINE(ForecastSummary):
         print(f'[SKIP] {path.name}')
         if mode == ANNUAL_FORECAST_MODE and not rows.empty:
             print_monthly_errors(paired_predictions(rows))
-        self.add_result(rows, normals, block, source['dataset'], target, LSTM_MODEL_NAME, timing)
+        self.add_result(
+            rows, normals, block, source['dataset'], target, LSTM_MODEL_NAME, timing,
+            evaluation_period=period if mode == ANNUAL_FORECAST_MODE else None,
+        )
         return True
 
     def run_standard_forecast(self, target_year, dataset_name, *, force=False):
@@ -545,7 +548,10 @@ class LSTMFORECASTENGINE(ForecastSummary):
             )
             if not df_out.empty:
                 print_monthly_errors(paired_predictions(df_out))
-            self.add_result(df_out, climatology, block, dataset_name, target_var, LSTM_MODEL_NAME, timing)
+            self.add_result(
+                df_out, climatology, block, dataset_name, target_var, LSTM_MODEL_NAME, timing,
+                evaluation_period=evaluation_period,
+            )
 
 
 def main(*, force=False, inputs=None, no_cudnn=False):

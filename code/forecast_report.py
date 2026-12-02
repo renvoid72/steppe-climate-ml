@@ -54,7 +54,10 @@ class ForecastReporter(ForecastSummary):
                     if engine is self.validator:
                         print_monthly_errors(paired_predictions(predictions))
                     timing = metadata.get('models', {}).get(model, {}).get('timing')
-                    self.add_result(predictions, normals, block, dataset, target, model, timing)
+                    self.add_result(
+                        predictions, normals, block, dataset, target, model, timing,
+                        evaluation_period=evaluation_period if engine is self.validator else None,
+                    )
 
 
 def main(*, inputs=None, validation=None):

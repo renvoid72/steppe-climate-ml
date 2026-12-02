@@ -1,11 +1,33 @@
 """Выбор и чтение результатов валидации для постобработки."""
 
 import argparse
+from itertools import groupby
 from pathlib import Path
+
+import pandas as pd
 
 from .forecast_engine import read_validation_csv
 from .forecast_metadata import input_file_state
 from .project_settings import VALIDATION_END_YEAR, VALIDATION_START_YEAR, validation_filename
+
+
+def format_validation_coverage(dates, evaluation_period, *, include_missing=False):
+    requested = pd.period_range(*evaluation_period, freq='M')
+    covered = requested.intersection(pd.PeriodIndex(dates, freq='M'))
+    covered_period = f'{covered[0]} — {covered[-1]}' if len(covered) else 'нет пар'
+    summary = (
+        f'Запрошено {requested[0]} — {requested[-1]}. '
+        f'Пары: {covered_period} ({len(covered)} из {len(requested)} мес.)'
+    )
+    if not include_missing:
+        return summary
+
+    missing = requested.difference(covered)
+    ranges = []
+    for _, run in groupby(enumerate(missing), key=lambda item: item[1].ordinal - item[0]):
+        months = [month for _, month in run]
+        ranges.append(str(months[0]) if len(months) == 1 else f'{months[0]} — {months[-1]}')
+    return f'{summary}\nМесяцы без пар: {", ".join(ranges) if ranges else "нет"}'
 
 
 class ValidationResults:
@@ -16,6 +38,10 @@ class ValidationResults:
         self.end_year = end_year
         self.end_year_by_dataset = end_year_by_dataset
         self._tables = {}
+
+    @property
+    def evaluation_period(self):
+        return f'{self.start_year}-01', f'{self.end_year}-12'
 
     def period(self, dataset):
         final_year = self.end_year if self.end_year_by_dataset is None else self.end_year_by_dataset.get(dataset)
