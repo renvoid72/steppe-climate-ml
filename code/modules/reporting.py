@@ -7,6 +7,7 @@ from tempfile import NamedTemporaryFile
 import pandas as pd
 
 from .forecast_metrics import calculate_climatology_comparison, format_forecast_metrics, paired_predictions
+from .validation_results import format_validation_coverage
 
 
 class DualLogger:
@@ -46,7 +47,7 @@ class ForecastSummary:
         self.summary_table = []
         self.accuracy_table = []
 
-    def add_result(self, rows, climatology, block, dataset, target, model, timing):
+    def add_result(self, rows, climatology, block, dataset, target, model, timing, *, evaluation_period=None):
         info = {'Блок': block, 'Датасет': dataset, 'Параметр': target, 'Модель': model}
         metrics = calculate_climatology_comparison(rows, climatology, target)
         values = {}
@@ -58,7 +59,10 @@ class ForecastSummary:
                       'Скорость (зап/с)': timing['predictions'] / predict if predict else 0}
             if 'device' in timing:
                 values['Устройство'] = timing['device']
-        print(f'Месячных прогнозов: {len(rows)}, пар с фактом: {len(paired_predictions(rows))}')
+        pairs = paired_predictions(rows)
+        print(f'Месячных прогнозов: {len(rows)}, пар с фактом: {len(pairs)}')
+        if evaluation_period is not None:
+            print(format_validation_coverage(pairs['Date'], evaluation_period, include_missing=True))
         print(format_forecast_metrics(metrics))
         self.summary_table.append({**info, **values})
         self.accuracy_table.extend({**info, **row} for row in metrics)

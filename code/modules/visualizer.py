@@ -21,7 +21,7 @@ from .forecast_metrics import paired_predictions, pearson_correlation, regional_
 from .project_settings import (
     ANALYSIS_YEAR, VALIDATION_START_YEAR, VALIDATION_END_YEAR, forecast_filename,
 )
-from .validation_results import ValidationResults
+from .validation_results import ValidationResults, format_validation_coverage
 
 DATASETS = ('METEO_RU', 'CRU_CEDA')
 TARGETS = ('DTR', 'Precip')
@@ -358,7 +358,7 @@ class BaseVisualizer:
             if fig is not None:
                 plt.close(fig)
 
-    def _plot_full_graph(self, df, dataset, var, year_info, filename):
+    def _plot_full_graph(self, df, dataset, var, year_info, filename, *, evaluation_period=None):
         models = df['Model'].dropna().unique()
         dates = pd.date_range(df['Date'].min(), df['Date'].max(), freq='MS')
         monthly = regional_forecast_summary(df, models).reindex(dates)
@@ -374,8 +374,12 @@ class BaseVisualizer:
         
         ru_var = RU_TITLES.get(var, var)
         ru_dataset = RU_TITLES.get(dataset, dataset)
-        
-        plt.title(f"Прогноз: {ru_var}\n{ru_dataset} ({year_info})", fontsize=14)
+        title = f"Прогноз: {ru_var}\n{ru_dataset} ({year_info})"
+        if evaluation_period is not None:
+            paired_dates = monthly.index[monthly['N_Stations'].fillna(0).gt(0)]
+            title += '\n' + format_validation_coverage(paired_dates, evaluation_period)
+            plt.xlim([pd.Timestamp(month) for month in evaluation_period])
+        plt.title(title, fontsize=14)
         plt.ylabel(f"Значение ({'°C' if var=='DTR' else 'мм'})")
         plt.legend()
         plt.grid(True, alpha=0.5)
@@ -482,15 +486,22 @@ class ValidationVisualizer(BaseVisualizer):
                     logger.warning('CSV %s пропущен: нет строк за период %s.', path, years_range)
                     continue
                 print(f"  Обработка: {path.name}...")
-                self._plot_full_graph(df, dataset, var, f"Прямой прогноз на 12 мес., {years_range}", f"ValidGraph_{dataset}_{var}")
+                self._plot_full_graph(
+                    df, dataset, var, 'Прямой прогноз на 12 мес.', f"ValidGraph_{dataset}_{var}",
+                    evaluation_period=validation.evaluation_period,
+                )
                 if not self._has_map_coordinates(df, path):
                     continue
 
+                located = df.dropna(subset=['WMO'])
+                located = located.loc[np.isfinite(located[['Latitude', 'Longitude']]).all(axis=1)]
                 for model in df['Model'].unique():
                     df_mod = df[df['Model'] == model]
                     metrics = self._calculate_metrics(df_mod, var)
+                    dates = paired_predictions(located.loc[located['Model'].eq(model)])['Date']
+                    coverage = format_validation_coverage(dates, validation.evaluation_period)
                     for met in ['Correlation', 'Accuracy']:
                         fname = f"ValidMap_{dataset}_{var}_{model}_{met}"
-                        self._save_map_netcdf_and_png(metrics, met, fname, dataset, var, model, f"(Среднее за {years_range})")
+                        self._save_map_netcdf_and_png(metrics, met, fname, dataset, var, model, f'\n{coverage}')
             except Exception:
                 logger.exception('Ошибка построения графиков и карт по CSV %s', path)

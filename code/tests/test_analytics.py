@@ -56,7 +56,7 @@ class AnalyticsTest(unittest.TestCase):
         source = pd.DataFrame(records, columns=['Date', 'WMO', 'Latitude', 'Longitude', 'Fact', 'Forecast', 'Model'])
         analytics.generate_excel_reports({
             'meteo_precip': {'raw': source, 'var': 'Precip', 'dataset': 'METEO_RU', 'period': (1990, 2020)},
-        })
+        }, ('2020-01', '2020-06'))
 
         path = self.output / 'Meteo_RU_Precip_1990-2020.xlsx'
         with path.open('rb') as file:
@@ -81,6 +81,12 @@ class AnalyticsTest(unittest.TestCase):
                 (2020, 4, None, None, None, None, 0),
                 (2020, 5, None, None, None, None, 0),
             ])
+
+            coverage = {model: (period, gaps) for model, period, gaps in list(workbook['Покрытие'].values)[1:]}
+            period, gaps = coverage['K-Neighbors']
+            self.assertIn('Запрошено 2020-01 — 2020-06', period)
+            self.assertIn('2020-01 — 2020-03 (2 из 6 мес.)', period)
+            self.assertEqual(gaps, '2020-02, 2020-04 — 2020-06')
 
     def test_atlas_saves_fact_and_available_model_only(self):
         rows = pd.DataFrame([
@@ -107,3 +113,34 @@ class AnalyticsTest(unittest.TestCase):
             'Метео_РФ_Осадки_Факт_Июнь_2019',
             'Метео_РФ_Осадки_Ближайшие_Соседи_Июнь_2019',
         ])
+
+    def test_atlas_chooses_year_with_a_common_paired_month(self):
+        def result(dataset, dates):
+            rows = pd.DataFrame({
+                'Date': pd.to_datetime(dates), 'WMO': 1, 'Latitude': 52.0, 'Longitude': 49.0,
+                'Fact': 5.0, 'Forecast': 4.0, 'Model': 'K-Neighbors',
+            })
+            return {'pivoted': analytics.pivot_forecasts(rows), 'var': 'DTR', 'dataset': dataset,
+                    'period': (2019, 2021)}
+
+        meteo = result('METEO_RU', ['2019-06-01', '2020-06-01'])
+        cru = result('CRU_CEDA', ['2019-06-01', '2020-07-01', '2021-06-01'])
+        with (
+            patch.object(analytics, 'MapGeography') as geography,
+            patch.object(analytics, 'save_map_images') as save,
+        ):
+            geography.return_value.world_map = None
+            geography.return_value.clip_map.side_effect = lambda data, name: data
+            analytics.generate_map_atlas({'meteo': meteo, 'cru': cru})
+
+        self.assertEqual(save.call_count, 4)
+        paths = [call.args[1].relative_to(self.output) for call in save.call_args_list]
+        self.assertEqual({path.parts[1:3] for path in paths}, {('2019', 'meteo_ru'), ('2019', 'cru_ceda')})
+        self.assertTrue(all(path.stem.endswith('_2019') for path in paths))
+
+        with patch.object(analytics, 'MapGeography') as geography, patch('builtins.print') as report:
+            analytics.generate_map_atlas({
+                'meteo': meteo, 'cru': result('CRU_CEDA', ['2020-07-01']),
+            })
+        geography.assert_not_called()
+        self.assertTrue(any('Нет общего месяца' in call.args[0] for call in report.call_args_list))

@@ -127,6 +127,11 @@ class ForecastMapTest(unittest.TestCase):
                     ('METEO_RU', 'DTR'), ('CRU_CEDA', 'DTR'),
                 ])
                 self.assertEqual({call.args[3] for call in save_map.call_args_list}, {'METEO_RU', 'CRU_CEDA'})
+                if visualize is ValidationVisualizer:
+                    self.assertTrue(all(
+                        'Запрошено 1990-01 — 2020-12' in call.args[6] and '(1 из 372 мес.)' in call.args[6]
+                        for call in save_map.call_args_list
+                    ))
 
     def test_map_inputs_report_csv_failures_and_continue(self):
         from modules.visualizer import StandardForecastVisualizer, ValidationVisualizer
