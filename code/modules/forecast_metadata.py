@@ -165,10 +165,20 @@ _RUN_PROGRESS_MIGRATION = {
 }
 
 
+# Отдельный декабрьский выпуск и карты LSTM (#83) сохраняют прежние расчёты.
+_LSTM_VISUALIZATION_MIGRATION = {
+    '6ab237f323577bae559cf2c4f79f240debe28158f5cb6f6eb653be6322ecccf1':
+        '5d908b805cc7b6684ebfaf6110835163e3cd9c10fb2d6a677633ceda2f5c077e',
+    '1c3071847b1519c6e470a8913bae56b356d90cccd4e4ac9f0134e44d8ad085b6':
+        'df91e5744186c36f396178664bf92962e314e99fed5522a78c546ff7b6ddae08',
+}
+
+
 def compatible_code_hashes(current):
     hashes = [current]
     for migration in (
-        _RUN_PROGRESS_MIGRATION, _LSTM_COVERAGE_REPORT_MIGRATION, _STATION_MAP_MIGRATION,
+        _LSTM_VISUALIZATION_MIGRATION, _RUN_PROGRESS_MIGRATION,
+        _LSTM_COVERAGE_REPORT_MIGRATION, _STATION_MAP_MIGRATION,
         _INPUT_REUSE_MIGRATION, _TIMING_MIGRATION,
     ):
         previous = migration.get(hashes[-1])

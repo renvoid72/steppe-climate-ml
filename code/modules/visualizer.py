@@ -56,6 +56,7 @@ RU_TITLES = {
     'Random Forest': 'Случайный Лес (RF)',
     'K-Neighbors': 'Метод Ближайших Соседей (KNN)',
     'MLP Neural Network': 'Нейросеть (MLP)',
+    'LSTM Neural Network': 'Нейросеть (LSTM)',
     'Winter': 'Зима', 'Spring': 'Весна', 
     'Summer': 'Лето', 'Autumn': 'Осень',
     'Correlation': 'Коэффициент Корреляции',
@@ -66,7 +67,8 @@ RU_TITLES = {
 MODEL_COLORS = {
     'Random Forest': '#1f77b4',      
     'K-Neighbors': '#2ca02c',        
-    'MLP Neural Network': '#d62728'  
+    'MLP Neural Network': '#d62728',
+    'LSTM Neural Network': '#7b4397',
 }
 
 
@@ -527,6 +529,7 @@ class StandardForecastVisualizer(BaseVisualizer):
                 except Exception:
                     logger.exception('Ошибка построения графиков и карт по CSV %s', path)
 
+
 class ValidationVisualizer(BaseVisualizer):
     def __init__(self, base_dir, results_dir, *, geography=None):
         super().__init__(base_dir, results_dir, "validation_results", geography=geography)
@@ -576,3 +579,12 @@ class ValidationVisualizer(BaseVisualizer):
                             self._save_map_netcdf_and_png(metrics, met, fname, dataset, var, model, f'\n{coverage}')
                 except Exception:
                     logger.exception('Ошибка построения графиков и карт по CSV %s', path)
+
+
+def render_forecast_outputs(base_dir, results_dir, *, year=ANALYSIS_YEAR, geography=None, validation=None):
+    if geography is None:
+        geography = MapGeography(base_dir)
+    forecast = StandardForecastVisualizer(base_dir, results_dir, geography=geography)
+    forecast.run(year=year)
+    validator = ValidationVisualizer(base_dir, results_dir, geography=geography)
+    validator.run(validation=validation)

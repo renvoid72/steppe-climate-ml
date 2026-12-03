@@ -13,7 +13,7 @@ from modules.model_parameters import MODEL_PARAMS_FILENAME
 from modules.project_settings import (
     ANALYSIS_YEAR, DEFAULT_MLP_WORKERS, MLP_WORKER_CHOICES, VALIDATION_START_YEAR, VALIDATION_END_YEAR, results_dir,
 )
-from modules.visualizer import MapGeography, StandardForecastVisualizer, ValidationVisualizer
+from modules.visualizer import MapGeography, render_forecast_outputs
 from modules.prepare_cru import ensure_cru_csv
 from modules.run_progress import RunProgress, progress_job, run_step, stage_cache, stage_note
 from modules.validation_results import ValidationResults
@@ -22,7 +22,7 @@ PROJECT_DIR = Path(__file__).resolve().parent.parent
 RESULTS_DIR = results_dir(PROJECT_DIR)
 STAGES = (
     'Подготовка данных', 'Подбор параметров', 'Помесячный прогноз', 'Годовая валидация',
-    'Карты и графики прогнозов', 'LSTM', 'Отчёт о прогнозах', 'Карта станций',
+    'Карты и графики прогнозов', 'LSTM', 'Карты и графики LSTM', 'Отчёт о прогнозах', 'Карта станций',
     'Аналитика и атлас', 'EOF/PCA', 'Сезонные корреляции',
 )
 
@@ -32,7 +32,13 @@ def main(argv=None):
     parser.add_argument('--retune', action='store_true', help='Повторить подбор параметров RF, KNN и MLP.')
     parser.add_argument('--mlp-workers', type=int, choices=MLP_WORKER_CHOICES, default=DEFAULT_MLP_WORKERS,
                         help='Число процессов для независимых выпусков MLP.')
-    parser.add_argument('--station-map', action='store_true', help='Пересобрать карту станций по сохранённым координатам.')
+    saved_maps = parser.add_mutually_exclusive_group()
+    saved_maps.add_argument('--station-map', action='store_true', help='Пересобрать карту станций по сохранённым координатам.')
+    saved_maps.add_argument('--lstm-maps', action='store_true', help='Собрать карты и графики LSTM по сохранённым CSV.')
+    parser.add_argument('--meteo-end-year', type=int, default=VALIDATION_END_YEAR,
+                        help='Конечный год CSV валидации METEO_RU для --lstm-maps.')
+    parser.add_argument('--cru-end-year', type=int, default=VALIDATION_END_YEAR,
+                        help='Конечный год CSV валидации CRU CEDA для --lstm-maps.')
     cudnn_options = parser.add_mutually_exclusive_group()
     cudnn_options.add_argument('--lstm-no-cudnn', action='store_true', help='Отключить cuDNN для LSTM на CUDA.')
     cudnn_options.add_argument('--lstm-cudnn', dest='lstm_no_cudnn', action='store_false',
@@ -42,6 +48,18 @@ def main(argv=None):
 
     if args.station_map:
         SteppeClimateLoader(PROJECT_DIR).render_saved_station_map()
+        return
+
+    if args.lstm_maps:
+        lstm_dir = RESULTS_DIR / 'lstm'
+        end_years = {'METEO_RU': args.meteo_end_year, 'CRU_CEDA': args.cru_end_year}
+        for dataset, year in end_years.items():
+            if not VALIDATION_START_YEAR <= year <= VALIDATION_END_YEAR:
+                parser.error(f'{dataset}: конечный год должен быть в диапазоне {VALIDATION_START_YEAR}–{VALIDATION_END_YEAR}.')
+        validation = ValidationResults(
+            lstm_dir, start_year=VALIDATION_START_YEAR, end_year=VALIDATION_END_YEAR, end_year_by_dataset=end_years,
+        )
+        render_forecast_outputs(PROJECT_DIR, lstm_dir, year=ANALYSIS_YEAR, validation=validation)
         return
 
     with RunProgress(RESULTS_DIR / 'run_log.txt', STAGES):
@@ -88,10 +106,7 @@ def run_pipeline(args):
     with run_step('Карты и графики прогнозов', 9):
         with progress_job('ГИС-слои'):
             geography = MapGeography(PROJECT_DIR)
-        viz_std = StandardForecastVisualizer(base_dir=PROJECT_DIR, results_dir=RESULTS_DIR, geography=geography)
-        viz_std.run(year=ANALYSIS_YEAR)
-        viz_val = ValidationVisualizer(base_dir=PROJECT_DIR, results_dir=RESULTS_DIR, geography=geography)
-        viz_val.run(validation=validation)
+        render_forecast_outputs(PROJECT_DIR, RESULTS_DIR, year=ANALYSIS_YEAR, geography=geography, validation=validation)
 
     run_additional_stages(
         force=args.force, inputs=inputs, build_station_map=meteo_ready, geography=geography, validation=validation,
@@ -105,8 +120,7 @@ def run_additional_stages(*, force, inputs, build_station_map, geography, valida
     import forecast_report
     import lstm
 
-    with run_step('LSTM', 8):
-        lstm.main(force=force, inputs=inputs, no_cudnn=lstm_no_cudnn)
+    lstm.main(force=force, inputs=inputs, no_cudnn=lstm_no_cudnn, geography=geography)
     with run_step('Отчёт о прогнозах', 8):
         forecast_report.main(inputs=inputs, validation=validation)
     with run_step('Карта станций'):

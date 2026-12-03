@@ -280,6 +280,55 @@ class ForecastMapTest(unittest.TestCase):
                 self.assertEqual(winter_graph[0].Date.dt.strftime('%Y-%m').tolist(), ['2023-12', '2024-01', '2024-02'])
                 self.assertEqual(winter_graph[3:], (period, 'Graph_CRU_CEDA_Precip_2023-2024_Winter'))
 
+    def test_lstm_visualization_combines_saved_winter_and_uses_the_validation_period(self):
+        import main
+
+        from modules.validation_results import ValidationResults
+        from modules.visualizer import BaseVisualizer
+
+        with TemporaryDirectory() as output:
+            base = Path(output)
+            work = base / 'lstm'
+            seasonal = work / 'standard_forecast' / 'csv_data'
+            validation = ValidationResults(work, start_year=2019, end_year=2020,
+                                           end_year_by_dataset={'METEO_RU': 2019})
+            seasonal.mkdir(parents=True)
+            validation.csv_dir.mkdir(parents=True)
+            template = pd.DataFrame({
+                'Date': pd.date_range('2023-12-01', periods=13, freq='MS'),
+                'WMO': 'A', 'Latitude': 50., 'Longitude': 40., 'Model': 'LSTM Neural Network',
+                'Fact': np.arange(13.), 'Forecast': np.arange(13.) + 1,
+            })
+            template.iloc[1:].to_csv(seasonal / forecast_filename('METEO_RU', 'DTR', 2024), index=False)
+            template.iloc[:1].to_csv(seasonal / forecast_filename('METEO_RU', 'DTR', 2023, month=12), index=False)
+            template.iloc[1:4].assign(
+                Date=pd.date_range('2019-01-01', periods=3, freq='MS'), Forecast_Mode=ANNUAL_FORECAST_MODE,
+            ).to_csv(validation.path('METEO_RU', 'DTR'), index=False)
+
+            with (
+                patch.object(BaseVisualizer, '_plot_full_graph') as graphs,
+                patch.object(BaseVisualizer, '_save_map_netcdf_and_png') as maps,
+                patch.object(main, 'PROJECT_DIR', base),
+                patch.object(main, 'RESULTS_DIR', base),
+                patch.object(main, 'VALIDATION_START_YEAR', 2019),
+                patch.object(main, 'run_pipeline') as pipeline,
+                self.assertLogs('modules.visualizer', level='WARNING'),
+            ):
+                main.main(['--lstm-maps', '--meteo-end-year', '2019'])
+
+            pipeline.assert_not_called()
+            graph_names = {call.args[4]: call for call in graphs.call_args_list}
+            winter_graph = graph_names['Graph_METEO_RU_DTR_2023-2024_Winter']
+            self.assertEqual(winter_graph.args[0].Date.dt.strftime('%Y-%m').tolist(), ['2023-12', '2024-01', '2024-02'])
+            self.assertEqual(graph_names['ValidGraph_METEO_RU_DTR'].kwargs['evaluation_period'],
+                             ('2019-01', '2020-12'))
+            map_names = {call.args[2]: call for call in maps.call_args_list}
+            winter = map_names['METEO_RU_DTR_LSTM Neural Network_2023-2024_Winter_Correlation']
+            self.assertEqual(winter.args[0]['N_Pairs'].tolist(), [3])
+            self.assertIn('3 из 24 мес.', map_names['ValidMap_METEO_RU_DTR_LSTM Neural Network_Accuracy'].args[6])
+            self.assertTrue((work / 'standard_forecast' / 'maps').is_dir())
+            self.assertTrue((work / 'validation_results' / 'plots').is_dir())
+
     def test_station_metrics_keep_existing_tolerances_and_score_colocated_stations_separately(self):
         from modules.visualizer import BaseVisualizer
 

@@ -584,8 +584,7 @@ class ForecastCacheFreshnessTest(unittest.TestCase):
             patch.object(main, 'VALIDATION_END_YEAR', 2024),
             patch.object(main, 'StandardForecaster', return_value=standard),
             patch.object(main, 'LongTermValidator', return_value=validator),
-            patch.object(main, 'StandardForecastVisualizer'),
-            patch.object(main, 'ValidationVisualizer') as visualizer,
+            patch.object(main, 'render_forecast_outputs') as visualizer,
             redirect_stdout(StringIO()) as output,
         ):
             main.main([])
@@ -609,7 +608,7 @@ class ForecastCacheFreshnessTest(unittest.TestCase):
         validation = stages.call_args.kwargs['validation']
         self.assertEqual(validation.period('METEO_RU'), (2022, 2024))
         self.assertEqual(validation.period('CRU_CEDA'), (2022, 2023))
-        visualizer.return_value.run.assert_called_with(validation=validation)
+        self.assertIs(visualizer.call_args.kwargs['validation'], validation)
 
         viz = ValidationVisualizer(self.base, self.base)
         with patch('modules.validation_results.read_validation_csv', wraps=read_validation_csv) as read_csv:

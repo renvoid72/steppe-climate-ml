@@ -225,6 +225,66 @@ class LSTMCalendarWindowsTest(unittest.TestCase):
         self.assertEqual(model['parameters']['network']['output_dim'], 1)
         self.assertEqual([split['release_month'] for split in model['training']], ['2024-01', '2024-02'])
 
+    def test_lstm_december_uses_past_targets_and_leaves_existing_forecasts_in_cache(self):
+        import lstm
+
+        output = Path(self.enterContext(TemporaryDirectory()))
+        engine = lstm.LSTMFORECASTENGINE(base_dir=output)
+        first_rows = self.source.loc[self.source['Date'] == '2023-01-01']
+        source = pd.concat([
+            first_rows.assign(Date=pd.Timestamp('2022-11-01')),
+            first_rows.assign(Date=pd.Timestamp('2022-12-01')),
+            self.source,
+        ], ignore_index=True)
+        source.loc[source['Date'] == '2023-12-01', 'DTR'] = 9999.
+        source_metadata = {'dataset': 'METEO_RU', 'files_sha256': {}}
+
+        def predict(_model, _feature_scaler, _target_scaler, features, _variable):
+            return np.ones(len(features))
+
+        with (
+            patch.object(lstm, 'STD_CSV_DIR', output),
+            patch.object(engine, '_load_input_snapshot', return_value=(source, source_metadata)),
+            patch.object(engine, '_train_lstm_model', return_value=(None, None, None)) as train,
+            patch.object(engine, '_predict_lstm', side_effect=predict),
+            redirect_stdout(StringIO()) as console,
+        ):
+            engine.run_standard_forecast(2024, 'METEO_RU')
+            years = [file for file in output.glob('*_2024.*')]
+            self.assertEqual(len(years), 4)
+            for forecast_json in output.glob('*_2024.json'):
+                data = json.loads(forecast_json.read_bytes())
+                data['run_settings']['code_hash'] = (
+                    'df91e5744186c36f396178664bf92962e314e99fed5522a78c546ff7b6ddae08'
+                    if b'\r\n' in Path(lstm.__file__).read_bytes()
+                    else '5d908b805cc7b6684ebfaf6110835163e3cd9c10fb2d6a677633ceda2f5c077e'
+                )
+                forecast_json.write_text(json.dumps(data), encoding='utf-8')
+            original = {file: file.read_bytes() for file in years}
+            train.reset_mock()
+            engine.run_standard_forecast(2024, 'METEO_RU')
+            train.assert_not_called()
+            engine.run_standard_forecast(2023, 'METEO_RU', target_month=12)
+            self.assertEqual(train.call_count, 2)
+            dtr_train_targets = train.call_args_list[0].args[1]
+            self.assertNotIn(9999., dtr_train_targets)
+            engine.run_standard_forecast(2023, 'METEO_RU', target_month=12)
+            self.assertEqual(train.call_count, 2)
+        self.assertIn('[SKIP] METEO_RU_DTR_2024.csv', console.getvalue())
+        self.assertIn('[SKIP] METEO_RU_DTR_2023-12.csv', console.getvalue())
+        self.assertEqual({file: file.read_bytes() for file in years}, original)
+
+        december = output / 'METEO_RU_DTR_2023-12.csv'
+        rows = pd.read_csv(december)
+        self.assertEqual(rows.Date.unique().tolist(), ['2023-12-01'])
+        self.assertEqual(rows.Fact.tolist(), [9999., 9999.])
+        report = json.loads(december.with_suffix('.json').read_bytes())
+        self.assertEqual(report['evaluation']['requested_start_month'], '2023-12')
+        self.assertEqual(report['evaluation']['requested_end_month'], '2023-12')
+        training = report['models'][lstm.LSTM_MODEL_NAME]['training']
+        self.assertEqual(training[0]['target_end_month'], '2023-11')
+        self.assertEqual(len(training), 1)
+
     def test_annual_lstm_records_training_targets_and_months_with_facts(self):
         import lstm as lstm
 
