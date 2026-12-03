@@ -9,9 +9,10 @@ import matplotlib.pyplot as plt
 from matplotlib import patheffects
 from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
+from matplotlib.lines import Line2D
 from matplotlib.text import Text
-from scipy.interpolate import griddata
-from scipy.spatial import QhullError
+from scipy.interpolate import LinearNDInterpolator, griddata
+from scipy.spatial import Delaunay, QhullError
 import xarray as xr
 from itertools import product
 from pathlib import Path
@@ -28,6 +29,9 @@ DATASETS = ('METEO_RU', 'CRU_CEDA')
 TARGETS = ('DTR', 'Precip')
 GRAPH_CSV_COLUMNS = {'Date', 'WMO', 'Forecast', 'Fact', 'Model'}
 MAP_GRID_STEP = 0.05
+MONTHS_IN_SEASON = 3
+MAX_FORECAST_TRIANGLE_EDGE_KM = 450
+MIN_PEARSON_PAIRS = 3
 INTERPOLATION_CAPTION = (
     'Заливка — кубическая интерполяция между исходными точками. '
     f"Шаг сетки отображения — {str(MAP_GRID_STEP).replace('.', ',')}°"
@@ -80,6 +84,44 @@ def interpolate_map(points, values, grid_lat, grid_lon, *, name=None):
         coords={'latitude': grid_lat[:, 0], 'longitude': grid_lon[0, :]},
         dims=('latitude', 'longitude'),
         name=name,
+    )
+
+
+def interpolate_forecast_map(stations, metric, grid_lat, grid_lon):
+    # Совпадающие координаты представляют одну опору сетки, но все станции сохраняются в NetCDF.
+    values = stations.groupby(['Latitude', 'Longitude'], sort=False)[metric].mean()
+    grid = np.full(grid_lat.shape, np.nan)
+
+    if len(values) >= 3:
+        locations = values.index.to_frame(index=False).to_numpy()
+        lon_scale = np.cos(np.deg2rad(locations[:, 0].mean()))
+        try:
+            triangles = Delaunay(locations * [1, lon_scale])
+        except QhullError:
+            triangles = None
+
+        if triangles is not None:
+            lat, lon = np.deg2rad(locations[triangles.simplices]).transpose(2, 0, 1)
+            next_lat = np.roll(lat, -1, axis=1)
+            next_lon = np.roll(lon, -1, axis=1)
+            haversine = (
+                np.sin((next_lat - lat) / 2) ** 2
+                + np.cos(lat) * np.cos(next_lat) * np.sin((next_lon - lon) / 2) ** 2
+            )
+            distances = 2 * 6371 * np.arcsin(np.sqrt(np.clip(haversine, 0, 1)))
+            local = distances.max(axis=1) <= MAX_FORECAST_TRIANGLE_EDGE_KM
+            query = np.column_stack((grid_lat.ravel(), grid_lon.ravel() * lon_scale))
+            simplex = triangles.find_simplex(query)
+            supported = (simplex >= 0) & local[np.maximum(simplex, 0)]
+            if supported.any():
+                interpolator = LinearNDInterpolator(triangles, values.to_numpy())
+                grid.ravel()[supported] = interpolator(query[supported])
+
+    return xr.DataArray(
+        grid,
+        coords={'latitude': grid_lat[:, 0], 'longitude': grid_lon[0, :]},
+        dims=('latitude', 'longitude'),
+        name=metric,
     )
 
 
@@ -211,7 +253,7 @@ class BaseVisualizer:
         return pd.DataFrame(metrics, columns=[*station_columns, 'N_Pairs', 'Correlation', 'Accuracy'])
 
     @staticmethod
-    def _annotate_pair_counts(ax, metrics_df):
+    def _annotate_pair_counts(ax, metrics_df, incomplete):
         ax.apply_aspect()
         renderer = ax.figure.canvas.get_renderer()
         pixels_per_point = renderer.points_to_pixels(1)
@@ -219,7 +261,7 @@ class BaseVisualizer:
         offsets = sorted(product(range(-48, 49, 4), repeat=2), key=lambda offset: offset[0] ** 2 + offset[1] ** 2)
         used_boxes = []
 
-        for station in metrics_df.itertuples(index=False):
+        for station in metrics_df.loc[incomplete].itertuples(index=False):
             label = ax.annotate(
                 str(station.N_Pairs), (station.Longitude, station.Latitude),
                 textcoords='offset points', xytext=(0, 0), ha='center', va='center', fontsize=7, zorder=5,
@@ -259,10 +301,15 @@ class BaseVisualizer:
         lon_min, lon_max = metrics_df['Longitude'].min() - 0.5, metrics_df['Longitude'].max() + 0.5
         grid_lat, grid_lon = np.mgrid[lat_min:lat_max:MAP_GRID_STEP, lon_min:lon_max:MAP_GRID_STEP]
         has_estimate = np.isfinite(metrics_df[metric_name])
-        scored = metrics_df.loc[has_estimate]
+        is_pearson = metric_name == 'Correlation'
+        min_pairs = MIN_PEARSON_PAIRS if is_pearson else 1
+        eligible = has_estimate & metrics_df['N_Pairs'].ge(min_pairs)
+        scored = metrics_df.loc[eligible]
+        few_pairs = metrics_df.loc[has_estimate & ~eligible]
         unscored = metrics_df.loc[~has_estimate]
+        incomplete = metrics_df['N_Pairs'].lt(MONTHS_IN_SEASON)
 
-        if metric_name == 'Correlation':
+        if is_pearson:
             cmap, vmin, vmax = 'coolwarm', -1, 1
         elif metric_name == 'Accuracy':
             cmap, vmin, vmax = 'RdYlGn', 0, 100
@@ -270,85 +317,101 @@ class BaseVisualizer:
             cmap, vmin, vmax = 'viridis', None, None
         fig = None
         try:
-            da = interpolate_map(
-                scored[['Latitude', 'Longitude']].to_numpy(), scored[metric_name].to_numpy(),
-                grid_lat, grid_lon, name=metric_name,
-            )
+            da = interpolate_forecast_map(scored, metric_name, grid_lat, grid_lon)
             if vmin is not None:
                 da = da.clip(min=vmin, max=vmax)
             da = self.geography.clip_map(da, filename_base)
             if da is None:
                 return
-            da.attrs.update(interpolation='cubic', grid_step_degrees=MAP_GRID_STEP)
-            da.to_netcdf(self.out_maps_nc / f"{filename_base}.nc")
-            
-            # --- 4. ОТРИСОВКА PNG (ФИНАЛЬНЫЙ СТИЛЬ) ---
-            fig, ax = plt.subplots(figsize=(18, 6))
-            
-            # А. ФОН: Серый материк + Белые границы (ОЧЕНЬ ТОНКИЕ)
-            # zorder=0 (самый низ)
+            da.attrs.update(
+                interpolation='linear',
+                grid_step_degrees=MAP_GRID_STEP,
+                max_triangle_edge_km=MAX_FORECAST_TRIANGLE_EDGE_KM,
+                min_pairs_for_interpolation=min_pairs,
+            )
+            map_data = da.to_dataset().assign_coords(
+                station_id=('station', metrics_df['WMO'].to_numpy(dtype=str)),
+                station_latitude=('station', metrics_df['Latitude'].to_numpy()),
+                station_longitude=('station', metrics_df['Longitude'].to_numpy()),
+            )
+            map_data['station_value'] = ('station', metrics_df[metric_name].to_numpy())
+            map_data['N_Pairs'] = ('station', metrics_df['N_Pairs'].to_numpy())
+            map_data['station_interpolation_eligible'] = ('station', eligible.to_numpy(dtype='int8'))
+            map_data.to_netcdf(self.out_maps_nc / f'{filename_base}.nc')
+
+            fig = plt.figure(figsize=(16, 5.2))
+            columns = fig.add_gridspec(
+                1, 2, width_ratios=(4.5, 1.3), left=0.055, right=0.985, top=0.81, bottom=0.10, wspace=0.12,
+            )
+            ax = fig.add_subplot(columns[0])
+            panel = fig.add_subplot(columns[1])
+            panel.set_axis_off()
+
             world_map = self.geography.world_map
             if world_map is not None:
-                world_map.plot(ax=ax,
-                                  color='#e0e0e0',       # Светло-серый
-                                  edgecolor='white',     # Белые границы
-                                  linewidth=0.2,         # <=== ЕЩЕ ТОНЬШЕ
-                                  zorder=0)
-            
+                world_map.plot(ax=ax, color='#e0e0e0', edgecolor='white', linewidth=0.2, zorder=0)
             has_fill = np.isfinite(da.values).any()
             if has_fill:
                 im = da.plot(ax=ax, cmap=cmap, vmin=vmin, vmax=vmax, add_colorbar=False, zorder=1)
             else:
                 im = ScalarMappable(norm=Normalize(vmin=vmin, vmax=vmax), cmap=cmap)
+            handles = []
             if not scored.empty:
                 ax.scatter(
                     scored['Longitude'], scored['Latitude'], c=scored[metric_name], cmap=im.cmap, norm=im.norm,
                     edgecolors='#333333', linewidths=0.5, s=16, zorder=3,
                 )
+                handles.append(Line2D(
+                    [], [], linestyle='none', marker='o', markerfacecolor='#4475a5',
+                    markeredgecolor='#333333', markeredgewidth=0.5, markersize=4, label='Оценка на станции',
+                ))
+            if not few_pairs.empty:
+                handles.append(ax.scatter(
+                    few_pairs['Longitude'], few_pairs['Latitude'], facecolors='none', edgecolors='#333333',
+                    linewidths=0.9, s=20, label='Две пары, r = ±1', zorder=4,
+                ))
             if not unscored.empty:
-                ax.scatter(
+                handles.append(ax.scatter(
                     unscored['Longitude'], unscored['Latitude'], color='#595959', marker='X',
                     edgecolors='white', linewidths=0.5, s=26, label='Нет оценки', zorder=4,
-                )
-                ax.legend(loc='lower left')
-            if not scored.empty and not has_fill:
-                ax.text(
-                    0.99, 0.02, 'Значения показаны в точках станций', transform=ax.transAxes,
-                    ha='right', va='bottom', fontsize=9,
-                )
-            
-            # Б. СЕТКА (GRID):
-            # zorder=2 (ПОВЕРХ ДАННЫХ)
-            # linestyle=':' (точки) - чтобы не перегружать
-            ax.grid(True, linestyle=':', alpha=0.4, color='black', linewidth=0.8, zorder=2)
+                ))
 
-            # Д. ЛЕГЕНДА
-            cbar = plt.colorbar(im, ax=ax, fraction=0.015, pad=0.02, shrink=0.7)
-            cbar.set_label(RU_TITLES.get(metric_name, metric_name), fontsize=10)
-            
-            # Е. ЗАГОЛОВОК
-            ru_model = RU_TITLES.get(model, model)
-            ru_var = RU_TITLES.get(var, var)
-            ru_dataset = RU_TITLES.get(dataset, dataset)
-            ru_metric = RU_TITLES.get(metric_name, metric_name)
-            
-            title = f"{ru_metric}\n{ru_model} | {ru_var}\n{ru_dataset} {extra_info}"
-            if seasonal and metric_name == 'Correlation':
-                title += '\nДо трёх пар на станцию. При двух парах с изменяющимися рядами r = −1 или +1.'
-            ax.set_title(title, fontsize=12, fontweight='bold', pad=10)
-            xlabel = 'Долгота\nЧисло у станции — количество пар «факт — прогноз»'
+            ax.grid(True, linestyle=':', alpha=0.4, color='black', linewidth=0.8, zorder=2)
+            ax.set(xlabel='Долгота', ylabel='Широта',
+                   xlim=(lon_min - 8, lon_max + 8), ylim=(lat_min - 5, lat_max + 5), anchor='C')
+            ax.set_title(
+                f'{RU_TITLES.get(metric_name, metric_name)}\n'
+                f'{RU_TITLES.get(model, model)} | {RU_TITLES.get(var, var)}\n'
+                f'{RU_TITLES.get(dataset, dataset)} {extra_info}',
+                fontsize=11, linespacing=1.35, pad=9,
+            )
+
+            cax = panel.inset_axes([0.04, 0.80, 0.83, 0.04])
+            scale_title = 'Коэффициент Пирсона r' if is_pearson else 'Оправдываемость, %'
+            cax.set_title(scale_title, loc='left', fontsize=10, pad=8)
+            ticks = [-1, -0.5, 0, 0.5, 1] if is_pearson else [0, 25, 50, 75, 100]
+            fig.colorbar(im, cax=cax, orientation='horizontal', ticks=ticks).ax.tick_params(labelsize=9)
+            panel.legend(handles=handles, loc='upper left', bbox_to_anchor=(0, 0.68), frameon=False, fontsize=10)
+
+            counts = metrics_df['N_Pairs']
+            count_range = f'{counts.min()}–{counts.max()}' if counts.min() != counts.max() else str(counts.min())
+            notes = [f'Пар на станцию: {count_range}']
+            if seasonal and incomplete.any():
+                self._annotate_pair_counts(ax, metrics_df, incomplete)
+                notes.append('Число у точки — пары')
             if has_fill:
-                xlabel += f'\n{INTERPOLATION_CAPTION}'
-            ax.set_xlabel(xlabel, fontsize=10)
-            ax.set_ylabel("Широта", fontsize=10)
-            
-            # Ж. ЗУМ
-            ax.set_xlim(lon_min - 10, lon_max + 15) 
-            ax.set_ylim(lat_min - 8, lat_max + 12)
-            
-            fig.tight_layout(rect=(0, 0.05, 1, 0.95))
-            self._annotate_pair_counts(ax, metrics_df)
-            
+                notes.extend([
+                    'Линейная заливка в степной зоне',
+                    f'Рёбра треугольников до {MAX_FORECAST_TRIANGLE_EDGE_KM} км',
+                    f"Шаг сетки {str(MAP_GRID_STEP).replace('.', ',')}°",
+                ])
+            else:
+                notes.append('Показаны только точки')
+            if is_pearson:
+                notes.append(f'Для заливки r нужно от {MIN_PEARSON_PAIRS} пар')
+            panel.text(0.04, 0.48 - 0.038 * len(handles), '\n'.join(notes),
+                       va='top', fontsize=9, linespacing=1.6)
+
             save_map_images(
                 fig, self.out_maps_png / f"{filename_base}.png", self.out_maps_tiff / f"{filename_base}.tif",
             )
