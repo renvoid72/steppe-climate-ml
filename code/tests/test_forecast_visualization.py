@@ -181,7 +181,8 @@ class ForecastMapTest(unittest.TestCase):
         from modules.visualizer import BaseVisualizer
 
         metrics = pd.DataFrame({
-            'Latitude': [50., 51.], 'Longitude': [40., 41.], 'N_Pairs': [3, 2], 'Correlation': [0.5, -1.],
+            'WMO': ['A', 'B'], 'Latitude': [50., 51.], 'Longitude': [40., 41.],
+            'N_Pairs': [3, 2], 'Correlation': [0.5, -1.],
         })
 
         with TemporaryDirectory() as output:
@@ -189,8 +190,10 @@ class ForecastMapTest(unittest.TestCase):
             rendered = {}
 
             def capture_map(figure, path, **kwargs):
-                ax = figure.axes[0]
-                rendered[Path(path).name] = (ax.get_xlabel(), [type(item) for item in ax.collections])
+                ax, panel = figure.axes
+                rendered[Path(path).name] = (
+                    [text.get_text() for text in panel.texts], [type(item) for item in ax.collections],
+                )
 
             def save(name):
                 visualizer._save_map_netcdf_and_png(
@@ -214,9 +217,10 @@ class ForecastMapTest(unittest.TestCase):
             self.assertIn('invalid geometry', logs)
             self.assertEqual(set(rendered), {'sparse_stations.png', 'sparse_stations.tif'})
             self.assertEqual(list(visualizer.out_maps_nc.glob('*.nc')), [visualizer.out_maps_nc / 'sparse_stations.nc'])
-            for xlabel, collection_types in rendered.values():
-                self.assertNotIn('0,05°', xlabel)
-                self.assertIn(PathCollection, collection_types)
+            for notes, collection_types in rendered.values():
+                self.assertIn('Показаны только точки', '\n'.join(notes))
+                self.assertNotIn('0,05°', '\n'.join(notes))
+                self.assertEqual(collection_types.count(PathCollection), 2)
                 self.assertNotIn(QuadMesh, collection_types)
 
     def test_winter_maps_and_graph_use_december_from_the_previous_year(self):
@@ -291,7 +295,25 @@ class ForecastMapTest(unittest.TestCase):
                 np.testing.assert_allclose(metrics['Accuracy'], accuracy)
                 self.assertTrue(metrics['Correlation'].isna().all())
 
-    def test_maps_use_available_pairs_and_show_counts_in_both_modes(self):
+    def test_forecast_map_interpolation_leaves_large_gaps_and_keeps_linear_values(self):
+        from modules.visualizer import interpolate_forecast_map
+
+        stations = pd.DataFrame([
+            (48., 40., 0.), (48., 40., 20.), (48., 41., 20.), (49., 40., 40.),
+            (48., 49., 40.), (48., 50., 60.), (49., 49., 80.),
+        ], columns=['Latitude', 'Longitude', 'Accuracy'])
+        grid_lat, grid_lon = np.mgrid[47.5:49.6:0.25, 39.5:50.6:0.25]
+        grid = interpolate_forecast_map(stations, 'Accuracy', grid_lat, grid_lon)
+        self.assertAlmostEqual(grid.sel(latitude=48., longitude=40.).item(), 10.)
+        self.assertAlmostEqual(grid.sel(latitude=48.25, longitude=40.25).item(), 20.)
+        self.assertAlmostEqual(grid.sel(latitude=48.25, longitude=49.25).item(), 55.)
+        self.assertTrue(grid.sel(latitude=48.25, longitude=45.).isnull().item())
+        self.assertTrue(grid.sel(latitude=47.75, longitude=40.).isnull().item())
+
+        collinear = stations.loc[stations.Latitude.eq(48.)]
+        self.assertTrue(interpolate_forecast_map(collinear, 'Accuracy', grid_lat, grid_lon).isnull().all().item())
+
+    def test_maps_use_available_pairs_and_store_station_data_in_both_modes(self):
         import xarray as xr
         import geopandas as gpd
         from matplotlib.collections import PathCollection, QuadMesh
@@ -325,7 +347,7 @@ class ForecastMapTest(unittest.TestCase):
             (ValidationVisualizer, validation_filename('METEO_RU', 'Precip'), 2020,
              'ValidMap_METEO_RU_Precip_K-Neighbors'),
         )
-        expected_counts = {(40, 50): '1', (40, 52): '2', (43.25, 51): '0', (43, 50): '2', (43, 52): '3', (44, 51): '2'}
+        expected_counts = {(40, 50): '1', (40, 52): '2', (43.25, 51): '0', (43, 50): '2', (44, 51): '2'}
         original_savefig = Figure.savefig
 
         for visualizer_class, filename, year, prefix in cases:
@@ -339,14 +361,15 @@ class ForecastMapTest(unittest.TestCase):
 
                 def capture_map(figure, path, **kwargs):
                     if Path(path).parent in (visualizer.out_maps_png, visualizer.out_maps_tiff):
-                        ax = figure.axes[0]
+                        ax, panel = figure.axes
                         rendered[Path(path).name] = (
                             {text.xy: text.get_text() for text in ax.texts if isinstance(text, Annotation)},
                             {
-                                tuple(point) for collection in ax.collections if collection.get_label() == 'Нет оценки'
-                                for point in collection.get_offsets()
+                                collection.get_label(): set(map(tuple, collection.get_offsets()))
+                                for collection in ax.collections
+                                if collection.get_label() in ('Нет оценки', 'Две пары, r = ±1')
                             },
-                            ' '.join([ax.get_title(), *(text.get_text() for text in ax.texts)]),
+                            '\n'.join(text.get_text() for text in panel.texts),
                             ax.get_xlabel(),
                             any(isinstance(collection, QuadMesh) for collection in ax.collections),
                             {
@@ -378,27 +401,41 @@ class ForecastMapTest(unittest.TestCase):
                         self.assertEqual(tiff.format, 'TIFF')
                         self.assertEqual(tiff.info['dpi'], (300, 300))
                         self.assertEqual(tiff.info['compression'], 'tiff_lzw')
-                    seasonal_pearson = metric == 'Correlation' and year == 2024
+                    is_pearson = metric == 'Correlation'
+                    seasonal = visualizer_class is StandardForecastVisualizer
                     for ext in ('png', 'tif'):
-                        counts, unscored, text, xlabel, has_fill, colored = rendered[f'{stem}.{ext}']
-                        self.assertEqual(counts, expected_counts)
-                        expected_unscored = {(43.25, 51)} if metric == 'Accuracy' else {(40, 50), (40, 52), (43.25, 51)}
-                        self.assertEqual(unscored, expected_unscored)
-                        self.assertEqual('До трёх пар' in text, seasonal_pearson)
-                        self.assertTrue(has_fill)
-                        self.assertIn('0,05°', xlabel)
-                        if metric == 'Correlation':
-                            self.assertEqual(colored.keys(), {(43, 50), (43, 52), (44, 51)})
-                            np.testing.assert_allclose(list(colored.values()), [1., 0., -1.], atol=1e-12)
+                        counts, markers, notes, xlabel, has_fill, colored = rendered[f'{stem}.{ext}']
+                        self.assertEqual(counts, expected_counts if seasonal else {})
+                        expected_markers = {'Нет оценки': {(43.25, 51)}}
+                        if is_pearson:
+                            expected_markers['Нет оценки'].update({(40, 50), (40, 52)})
+                            expected_markers['Две пары, r = ±1'] = {(43, 50), (44, 51)}
+                            self.assertEqual(colored.keys(), {(43, 52)})
+                            self.assertAlmostEqual(colored[(43, 52)], 0.)
+                        self.assertEqual(markers, expected_markers)
+                        self.assertIn('Пар на станцию: 0–3', notes)
+                        self.assertEqual('Число у точки' in notes, seasonal)
+                        self.assertEqual('0,05°' in notes, not is_pearson)
+                        self.assertEqual(xlabel, 'Долгота')
+                        self.assertEqual(has_fill, not is_pearson)
                     with xr.open_dataset(visualizer.out_maps_nc / f'{stem}.nc', decode_coords='all') as dataset:
                         grid = dataset[metric]
                         finite = grid.values[np.isfinite(grid.values)]
-                        self.assertEqual(grid.attrs['interpolation'], 'cubic')
+                        self.assertEqual(grid.attrs['interpolation'], 'linear')
                         self.assertEqual(grid.attrs['grid_step_degrees'], 0.05)
+                        self.assertEqual(grid.attrs['max_triangle_edge_km'], 450)
+                        self.assertEqual(grid.attrs['min_pairs_for_interpolation'], 3 if is_pearson else 1)
+                        np.testing.assert_array_equal(dataset.station_id, metrics.index)
+                        np.testing.assert_array_equal(dataset.station_latitude, metrics.Latitude)
+                        np.testing.assert_array_equal(dataset.station_longitude, metrics.Longitude)
+                        np.testing.assert_array_equal(dataset.N_Pairs, metrics.N_Pairs)
+                        np.testing.assert_allclose(dataset.station_value, metrics[metric])
                         self.assertTrue(grid.where(grid.longitude > 43.5, drop=True).isnull().all().item())
-                        self.assertGreater(finite.size, 0)
-                        self.assertTrue(grid.sel(latitude=51, longitude=43.25, method='nearest').notnull().item())
-                        if metric == 'Correlation':
-                            self.assertTrue(grid.sel(latitude=51, longitude=42, method='nearest').isnull().item())
-                        if metric == 'Accuracy':
+                        if is_pearson:
+                            np.testing.assert_array_equal(dataset.station_interpolation_eligible, [0, 0, 0, 0, 1, 0])
+                            self.assertEqual(finite.size, 0)
+                        else:
+                            np.testing.assert_array_equal(dataset.station_interpolation_eligible, [1, 1, 0, 1, 1, 1])
+                            self.assertGreater(finite.size, 0)
+                            self.assertTrue(grid.sel(latitude=51, longitude=43.25, method='nearest').notnull().item())
                             np.testing.assert_allclose(finite, 100.)
