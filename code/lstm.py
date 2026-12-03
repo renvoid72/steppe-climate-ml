@@ -42,7 +42,8 @@ from modules.project_settings import (
 )
 from modules.prepare_cru import ensure_cru_csv
 from modules.reporting import DualLogger, ForecastSummary, report_print
-from modules.run_progress import progress_extra, progress_job, progress_update, stage_cache
+from modules.run_progress import progress_extra, progress_job, progress_update, run_step, stage_cache
+from modules.validation_results import ValidationResults
 
 # --- СИСТЕМНЫЕ ПУТИ ---
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -369,9 +370,12 @@ class LSTMFORECASTENGINE(ForecastSummary):
         )
         return True
 
-    def run_standard_forecast(self, target_year, dataset_name, *, force=False):
+    def run_standard_forecast(self, target_year, dataset_name, *, target_month=None, force=False):
+        period = str(target_year) if target_month is None else f'{target_year}-{target_month:02d}'
+        forecast_dates = pd.date_range(period, periods=12 if target_month is None else 1, freq='MS')
+        evaluation_period = (forecast_dates[0].strftime('%Y-%m'), forecast_dates[-1].strftime('%Y-%m'))
         report_print("\n" + "="*80)
-        report_print(f" БЛОК 1: ПРОГНОЗ НА МЕСЯЦ ({dataset_name} | Период оценки: {target_year})")
+        report_print(f" БЛОК 1: ПРОГНОЗ НА МЕСЯЦ ({dataset_name} | Период оценки: {period})")
         report_print(" Переобучение ежемесячно")
         report_print("="*80)
 
@@ -384,14 +388,13 @@ class LSTMFORECASTENGINE(ForecastSummary):
             return
 
         climatology = station_month_climatology(df_full, [target_year])
-        evaluation_period = (f'{target_year}-01', f'{target_year}-12')
         epochs = LSTM_MONTHLY_EPOCHS
         STD_CSV_DIR.mkdir(parents=True, exist_ok=True)
         for target_var in ['DTR', 'Precip']:
-            with progress_job(f'{dataset_name} · {target_var} · помесячно', 12, 'выпусков'):
-                fname = forecast_filename(dataset_name, target_var, target_year)
+            with progress_job(f'{dataset_name} · {target_var} · {period}', len(forecast_dates), 'выпусков'):
+                fname = forecast_filename(dataset_name, target_var, target_year, month=target_month)
                 settings = self._run_settings(epochs)
-                block = f'Стандартный прогноз ({target_year})'
+                block = f'Стандартный прогноз ({period})'
                 if self._reuse(STD_CSV_DIR / fname, evaluation_period, source, settings, MONTHLY_FORECAST_MODE,
                                target_var, block, climatology, force):
                     continue
@@ -407,10 +410,8 @@ class LSTMFORECASTENGINE(ForecastSummary):
                 total_fit_time = 0.0
                 total_pred_time = 0.0
 
-                # Пошаговый помесячный Walk-Forward для 12 месяцев целевого года
-                for month_num in range(1, 13):
-                    forecast_date = pd.to_datetime(f"{target_year}-{month_num:02d}-01")
-                    progress_update(month_num - 1, f"{forecast_date:%Y-%m}")
+                for index, forecast_date in enumerate(forecast_dates):
+                    progress_update(index, f"{forecast_date:%Y-%m}")
 
                     train_mask = (dates_all < forecast_date) & has_fact
                     test_mask = (dates_all == forecast_date)
@@ -460,7 +461,7 @@ class LSTMFORECASTENGINE(ForecastSummary):
                             'Target_Var': target_var
                         })
 
-                    progress_update(month_num, f"{forecast_date:%Y-%m} · готово")
+                    progress_update(index + 1, f"{forecast_date:%Y-%m} · готово")
 
                 df_out = pd.DataFrame(all_res_rows, columns=FORECAST_COLUMNS)
                 # Сохранение CSV
@@ -568,8 +569,12 @@ class LSTMFORECASTENGINE(ForecastSummary):
                 )
                 print(f"  Сохранено · {fname}")
 
+        return final_year
 
-def main(*, force=False, inputs=None, no_cudnn=False):
+
+def main(*, force=False, inputs=None, no_cudnn=False, geography=None):
+    from modules.visualizer import render_forecast_outputs
+
     cuda_available = torch.cuda.is_available()
     if cuda_available:
         gpu_name = torch.cuda.get_device_name(0)
@@ -579,7 +584,7 @@ def main(*, force=False, inputs=None, no_cudnn=False):
         device_info = f"CPU ({cpu_count} ядер/потоков)"
 
     backend = torch.backends.cudnn.flags(enabled=False) if cuda_available and no_cudnn else nullcontext()
-    with backend, DualLogger(REPORT_FILE):
+    with run_step('LSTM', 12), backend, DualLogger(REPORT_FILE):
         t_global_start = time.perf_counter()
 
         print(f"\n>>> [ИНФОРМАЦИЯ О СИСТЕМЕ] Вычисления выполняются на устройстве: {device_info} <<<\n")
@@ -601,24 +606,35 @@ def main(*, force=False, inputs=None, no_cudnn=False):
         engine = LSTMFORECASTENGINE(base_dir=PROJECT_DIR, lookback_window=12, inputs=inputs)
 
         # 3. Стандартный прогноз на следующий месяц
-        engine.run_standard_forecast(target_year=ANALYSIS_YEAR, dataset_name='METEO_RU', force=force)
-        engine.run_standard_forecast(target_year=ANALYSIS_YEAR, dataset_name='CRU_CEDA', force=force)
+        datasets = ('METEO_RU', 'CRU_CEDA')
+        for dataset in datasets:
+            engine.run_standard_forecast(target_year=ANALYSIS_YEAR, dataset_name=dataset, force=force)
+            engine.run_standard_forecast(ANALYSIS_YEAR - 1, dataset, target_month=12, force=force)
 
         # 4. Долгосрочная валидация
-        engine.run_validation(split_year=VALIDATION_START_YEAR, dataset_name='METEO_RU', end_year=VALIDATION_END_YEAR, force=force)
-        engine.run_validation(split_year=VALIDATION_START_YEAR, dataset_name='CRU_CEDA', end_year=VALIDATION_END_YEAR, force=force)
+        end_year_by_dataset = {
+            dataset: engine.run_validation(VALIDATION_START_YEAR, dataset, end_year=VALIDATION_END_YEAR, force=force)
+            for dataset in datasets
+        }
 
         # 5. Итоговая сводка
         engine.print_final_summary()
 
         t_global_end = time.perf_counter()
         print(f"\n  [Время текущего запуска LSTM: {t_global_end - t_global_start:.3f} сек]")
-        print(f">>> ВСЕ РАСЧЕТЫ УСПЕШНО ЗАВЕРШЕНЫ! Результаты: {RESULTS_DIR} <<<")
+        print(f">>> Прогнозы LSTM сохранены в {RESULTS_DIR} <<<")
         print(f">>> Отчет сохранен в файл: {REPORT_FILE} <<<\n")
+
+    validation = ValidationResults(
+        RESULTS_DIR, start_year=VALIDATION_START_YEAR, end_year=VALIDATION_END_YEAR,
+        end_year_by_dataset=end_year_by_dataset,
+    )
+    with run_step('Карты и графики LSTM', 8):
+        render_forecast_outputs(PROJECT_DIR, RESULTS_DIR, year=ANALYSIS_YEAR, geography=geography, validation=validation)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description='Рассчитывает прогнозы LSTM и собирает отчёт.')
+    parser = argparse.ArgumentParser(description='Рассчитывает прогнозы LSTM и собирает отчёт, карты и графики.')
     parser.add_argument('--force', action='store_true', help='Пересчитать прогнозы и валидацию LSTM.')
     parser.add_argument('--no-cudnn', action='store_true', help='Использовать CUDA с отключённым cuDNN.')
     args = parser.parse_args()

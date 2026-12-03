@@ -71,8 +71,8 @@ class MeteoPrecipitationTest(unittest.TestCase):
                 with (
                     patch.multiple(main, PROJECT_DIR=self.base_dir, RESULTS_DIR=self.base_dir,
                                    ensure_cru_csv=DEFAULT, StandardForecaster=DEFAULT,
-                                   LongTermValidator=DEFAULT, StandardForecastVisualizer=DEFAULT,
-                                   ValidationVisualizer=DEFAULT, MapGeography=DEFAULT) as scenario,
+                                   LongTermValidator=DEFAULT, render_forecast_outputs=DEFAULT,
+                                   MapGeography=DEFAULT) as scenario,
                     patch.object(main, 'SteppeClimateLoader', return_value=self.loader),
                     patch.object(main, 'sys', SimpleNamespace(platform=platform)),
                     patch('modules.tuning_lab.main'),
@@ -94,11 +94,10 @@ class MeteoPrecipitationTest(unittest.TestCase):
                 self.assertIs(run_lstm.call_args.kwargs['no_cudnn'], no_cudnn)
                 scenario['MapGeography'].assert_called_once_with(self.base_dir)
                 geography = scenario['MapGeography'].return_value
-                for stage in (scenario['StandardForecastVisualizer'], scenario['ValidationVisualizer'],
-                              atlas, eof, correlations):
+                for stage in (scenario['render_forecast_outputs'], run_lstm, atlas, eof, correlations):
                     stage.assert_called_once()
                     self.assertIs(stage.call_args.kwargs['geography'], geography)
-                validation = scenario['ValidationVisualizer'].return_value.run.call_args.kwargs['validation']
+                validation = scenario['render_forecast_outputs'].call_args.kwargs['validation']
                 for stage in (atlas, eof, correlations):
                     self.assertIs(stage.call_args.kwargs['validation'], validation)
                 if prepared:
