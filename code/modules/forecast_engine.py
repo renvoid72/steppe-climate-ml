@@ -157,14 +157,10 @@ def prepare_regression_inputs(df_train, df_test, target_var, y_train=None):
     scaler = StandardScaler().fit(df_train[feature_cols])
     if y_train is None:
         y_train = df_train[target_var]
-    if target_var == 'Precip':
-        y_train = np.log1p(y_train)
     return scaler.transform(df_train[feature_cols]), scaler.transform(df_test[feature_cols]), y_train
 
 
-def restore_regression_predictions(predictions, target_var):
-    if target_var == 'Precip':
-        predictions = np.expm1(predictions)
+def clip_regression_predictions(predictions):
     return np.maximum(0, predictions)
 
 
@@ -181,7 +177,7 @@ def fit_mlp_release(prepared, candidates, date, mode, dataset, target):
             diagnostics.fit(model, X_train, y_train, date=date, mode=mode, dataset=dataset, target=target)
             timings.fit_seconds += perf_counter() - started
             started = perf_counter()
-            predicted = restore_regression_predictions(model.predict(X_test), target)
+            predicted = clip_regression_predictions(model.predict(X_test))
             timings.predict_seconds += perf_counter() - started
             predictions.append(predicted)
     warning_details = [(str(w.message), w.category, w.filename, w.lineno) for w in caught]
@@ -292,7 +288,7 @@ class BaseForecaster:
         for column, expected, reason in expected_values:
             if column not in df.columns:
                 raise ValueError(f'в CSV отсутствует поле {column}')
-            accepted = compatible_code_hashes(expected) if column == 'Forecast_Code_Hash' else (expected,)
+            accepted = compatible_code_hashes(expected, target=target_var) if column == 'Forecast_Code_Hash' else (expected,)
             if not df[column].isin(accepted).all():
                 raise ValueError(reason)
         return df
@@ -304,6 +300,7 @@ class BaseForecaster:
         metadata = check_forecast_metadata(path, evaluation_period)
         if cached.empty and not same_forecast_settings(
             metadata.get('run_settings'), self._cache_settings(dataset_name, target_var, hashes), 'Forecast_Code_Hash',
+            target=target_var,
         ):
             raise ValueError('CSV пуст и не содержит подтверждённых условий расчёта')
         if input_file_state((path,)) != initial_state:
@@ -421,7 +418,7 @@ class BaseForecaster:
         predictions = model.predict(X_test)
         if timings is not None:
             timings.predict_seconds += perf_counter() - predict_start
-        return restore_regression_predictions(predictions, target_var)
+        return clip_regression_predictions(predictions)
 
     def _forecast_models(self, splits, target_var, dataset_name, *, prediction_rows, horizon_months):
         """Готовит одну выборку на выпуск и собирает результаты в порядке моделей."""

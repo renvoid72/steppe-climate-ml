@@ -114,6 +114,22 @@ class LSTMCalendarWindowsTest(unittest.TestCase):
             columns=['WMO', 'Date', 'DTR', 'Precip', 'Latitude', 'Longitude'],
         ).sample(frac=1, random_state=42)
 
+    def test_lstm_scales_millimeter_targets_by_horizon(self):
+        import lstm
+
+        engine = lstm.LSTMFORECASTENGINE()
+        engine.device = lstm.torch.device('cpu')
+        inputs = np.zeros((3, 12, 6), dtype=np.float32)
+        targets = np.array([[0, 20], [20, 40], [100, 60]], dtype=np.float32)
+
+        model, scaler, target_scaler = engine._train_lstm_model(inputs, targets, epochs=0)
+
+        np.testing.assert_array_equal(target_scaler.mean_, [40.0, 40.0])
+        standardized = lstm.torch.tensor([[-3.0, 0.0]])
+        with patch.object(model, 'forward', return_value=standardized):
+            predictions = engine._predict_lstm(model, scaler, target_scaler, inputs[:1])
+        np.testing.assert_array_equal(predictions, [[0.0, 40.0]])
+
     def test_lstm_skips_the_gap_and_resumes_after_twelve_months(self):
         _, values, dates, stations, _, _ = self.engine._build_sequences(self.source, 'DTR')
         pd.testing.assert_index_equal(
@@ -186,11 +202,11 @@ class LSTMCalendarWindowsTest(unittest.TestCase):
         (meteo / 'all_steppe_data.txt').touch()
         (meteo / 'stations_coords.txt').touch()
 
-        def train(_features, targets, _variable, *, epochs):
+        def train(_features, targets, *, epochs):
             self.assertTrue(np.isfinite(targets).all())
             return None, None, None
 
-        def predict(_model, _feature_scaler, _target_scaler, features, _variable):
+        def predict(_model, _feature_scaler, _target_scaler, features):
             return np.full(len(features), len(features), dtype=np.float32)
 
         console = StringIO()
@@ -214,6 +230,7 @@ class LSTMCalendarWindowsTest(unittest.TestCase):
         self.assertEqual([row['MAE климатологии'] for row in metrics], [24.0, 24.0])
 
         metadata = json.loads((output / 'METEO_RU_Precip_2024.json').read_text(encoding='utf-8'))
+        self.assertEqual(metadata['target_scale'], 'mm')
         self.assertEqual(metadata['source']['dataset'], 'METEO_RU')
         self.assertEqual(set(metadata['source']['files_sha256']), {
             'meteo_ru/all_steppe_data.txt', 'meteo_ru/stations_coords.txt',
@@ -225,7 +242,7 @@ class LSTMCalendarWindowsTest(unittest.TestCase):
         self.assertEqual(model['parameters']['network']['output_dim'], 1)
         self.assertEqual([split['release_month'] for split in model['training']], ['2024-01', '2024-02'])
 
-    def test_lstm_december_uses_past_targets_and_leaves_existing_forecasts_in_cache(self):
+    def test_lstm_recalculates_legacy_precipitation_and_reuses_dtr_and_december(self):
         import lstm
 
         output = Path(self.enterContext(TemporaryDirectory()))
@@ -239,7 +256,7 @@ class LSTMCalendarWindowsTest(unittest.TestCase):
         source.loc[source['Date'] == '2023-12-01', 'DTR'] = 9999.
         source_metadata = {'dataset': 'METEO_RU', 'files_sha256': {}}
 
-        def predict(_model, _feature_scaler, _target_scaler, features, _variable):
+        def predict(_model, _feature_scaler, _target_scaler, features):
             return np.ones(len(features))
 
         with (
@@ -250,8 +267,8 @@ class LSTMCalendarWindowsTest(unittest.TestCase):
             redirect_stdout(StringIO()) as console,
         ):
             engine.run_standard_forecast(2024, 'METEO_RU')
-            years = [file for file in output.glob('*_2024.*')]
-            self.assertEqual(len(years), 4)
+            self.assertEqual(len(list(output.glob('*_2024.*'))), 4)
+            precip_path = output / 'METEO_RU_Precip_2024.json'
             for forecast_json in output.glob('*_2024.json'):
                 data = json.loads(forecast_json.read_bytes())
                 data['run_settings']['code_hash'] = (
@@ -259,8 +276,15 @@ class LSTMCalendarWindowsTest(unittest.TestCase):
                     if b'\r\n' in Path(lstm.__file__).read_bytes()
                     else '5d908b805cc7b6684ebfaf6110835163e3cd9c10fb2d6a677633ceda2f5c077e'
                 )
+                if forecast_json == precip_path:
+                    del data['target_scale']
                 forecast_json.write_text(json.dumps(data), encoding='utf-8')
-            original = {file: file.read_bytes() for file in years}
+            dtr_files = {file: file.read_bytes() for file in output.glob('*_DTR_2024.*')}
+            old_precip = json.loads(precip_path.read_bytes())
+            train.reset_mock()
+            engine.run_standard_forecast(2024, 'METEO_RU')
+            self.assertEqual(train.call_count, len(old_precip['models'][lstm.LSTM_MODEL_NAME]['training']))
+            self.assertEqual(json.loads(precip_path.read_bytes())['target_scale'], 'mm')
             train.reset_mock()
             engine.run_standard_forecast(2024, 'METEO_RU')
             train.assert_not_called()
@@ -272,7 +296,7 @@ class LSTMCalendarWindowsTest(unittest.TestCase):
             self.assertEqual(train.call_count, 2)
         self.assertIn('[SKIP] METEO_RU_DTR_2024.csv', console.getvalue())
         self.assertIn('[SKIP] METEO_RU_DTR_2023-12.csv', console.getvalue())
-        self.assertEqual({file: file.read_bytes() for file in years}, original)
+        self.assertEqual({file: file.read_bytes() for file in dtr_files}, dtr_files)
 
         december = output / 'METEO_RU_DTR_2023-12.csv'
         rows = pd.read_csv(december)
@@ -300,7 +324,7 @@ class LSTMCalendarWindowsTest(unittest.TestCase):
         engine.device = lstm.torch.device('cuda')
         metadata_path = output / 'Validation_CRU_CEDA_DTR_2024-2024.json'
 
-        def predict(_model, _feature_scaler, _target_scaler, features, _variable):
+        def predict(_model, _feature_scaler, _target_scaler, features):
             return np.ones((len(features), 12), dtype=np.float32)
 
         with (

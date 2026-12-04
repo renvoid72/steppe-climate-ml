@@ -18,10 +18,10 @@ if not __package__:
 
 from .annual_forecast import ANNUAL_FORECAST_MODE, annual_splits, annual_targets, prepare_annual_features
 from .forecast_engine import (
-    CRU_SOURCE_VERSION, MLP_NAME, REGRESSORS, build_regressor, fit_mlp_batch,
-    forecast_input_files, load_forecast_data, parameter_digest,
-    prepare_regression_inputs, restore_regression_predictions,
+    CRU_SOURCE_VERSION, MLP_NAME, REGRESSORS, build_regressor, clip_regression_predictions,
+    fit_mlp_batch, forecast_input_files, load_forecast_data, parameter_digest, prepare_regression_inputs,
 )
+from .forecast_metadata import PRECIPITATION_TARGET_SCALE
 from .mlp_diagnostics import MlpDiagnostics
 from .model_parameters import (
     BEST_PARAMS, FORECAST_MODES, MODEL_PARAMS_FILENAME, MONTHLY_FORECAST_MODE,
@@ -151,7 +151,7 @@ def select_parameters(splits, target_var, model_name, candidates, *, diagnostics
                 model.fit(X_train, train_targets)
             else:
                 diagnostics.fit(model, X_train, train_targets, date=release, mode=mode, dataset=dataset, target=target_var)
-            forecasts[index] = restore_regression_predictions(model.predict(X_test), target_var).ravel()[observed]
+            forecasts[index] = clip_regression_predictions(model.predict(X_test)).ravel()[observed]
             completed += 1
         progress_update(completed, f'выпуск {release:%Y-%m} · готово')
         results.append(pd.DataFrame(forecasts))
@@ -166,7 +166,7 @@ def select_parameters(splits, target_var, model_name, candidates, *, diagnostics
     by_month = paired.groupby('Date').mean()
     mae = by_month[candidate_columns].sub(by_month['Fact'], axis=0).abs().mean()
     winner = mae.idxmin()
-    return {
+    result = {
         'parameters': candidates[winner],
         'selection': 'tuning',
         'metric': 'regional_monthly_mae',
@@ -174,6 +174,9 @@ def select_parameters(splits, target_var, model_name, candidates, *, diagnostics
         'n_months': len(by_month),
         'n_station_months': len(paired),
     }
+    if target_var == 'Precip':
+        result['target_scale'] = PRECIPITATION_TARGET_SCALE
+    return result
 
 
 def tuning_data_source(base_dir, dataset_name, *, snapshot=None):
