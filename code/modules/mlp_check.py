@@ -13,8 +13,8 @@ if not __package__:
 
 from .annual_forecast import ANNUAL_FORECAST_MODE
 from .forecast_engine import (
-    REGRESSORS, build_regressor, load_forecast_data, parameter_digest, prepare_regression_inputs,
-    restore_regression_predictions,
+    REGRESSORS, build_regressor, clip_regression_predictions, load_forecast_data,
+    parameter_digest, prepare_regression_inputs,
 )
 from .forecast_metrics import calculate_forecast_metrics
 from .mlp_diagnostics import MlpDiagnostics
@@ -63,7 +63,7 @@ def compare_release(split, *, mode, dataset, target, active_params, diagnostics)
         if key not in scored:
             print(f'  {dataset} {mode} {target} {release.date()} | {name} | {variant} | seed={seed}', flush=True)
             diagnostics.fit(model, X_train, y_train, date=release, mode=mode, dataset=dataset, target=target)
-            forecast = restore_regression_predictions(model.predict(X_test), target).ravel()[observed]
+            forecast = clip_regression_predictions(model.predict(X_test)).ravel()[observed]
             if not np.isfinite(forecast).all():
                 raise ValueError(f'{dataset} {target} {release.date()} {name} выдал нечисловой прогноз.')
             scored[key] = calculate_forecast_metrics(pairs.assign(Forecast=forecast), target)

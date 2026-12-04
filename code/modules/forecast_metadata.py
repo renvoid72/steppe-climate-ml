@@ -11,6 +11,8 @@ import pandas as pd
 
 from .forecast_metrics import paired_predictions
 
+PRECIPITATION_TARGET_SCALE = 'mm'
+
 
 def sha256_file(path):
     with path.open('rb') as source:
@@ -50,6 +52,8 @@ def save_forecast_result(csv_path, rows, *, source, mode, target, evaluation_per
         },
         'models': models,
     }
+    if target == 'Precip':
+        metadata['target_scale'] = PRECIPITATION_TARGET_SCALE
     if run_settings is not None:
         metadata['run_settings'] = run_settings
     json_path = csv_path.with_suffix('.json')
@@ -174,8 +178,24 @@ _LSTM_VISUALIZATION_MIGRATION = {
 }
 
 
-def compatible_code_hashes(current):
+# Обучение осадков в миллиметрах меняет их прогнозы. Для DTR можно читать
+# результаты прежних ревизий. Как и в остальных переходах, учтены LF и CRLF.
+_DTR_ONLY_AFTER_PRECIPITATION_SCALE_CHANGE = {
+    '10d1313cd09d2d25fe61eb1c0628a2d776989e51e3d42c765f108fd8596da1ea':
+        '79d273795d389224fbee2b8d5359f5bd77a33a9333fddf6071127973eda3bf8c',
+    '72286b6dcbc5a0a9e31596ec507cda56f0879688b3eea1885a7b9c8fd2550a75':
+        '3f5f4146d262833159b033399d9f988a7209141751536f7206d62f21362bda16',
+    '6e19afb17e850ee5c88a8c952d395e3ce2352e9b2ec04fce795a24210aa5f3a6':
+        '6ab237f323577bae559cf2c4f79f240debe28158f5cb6f6eb653be6322ecccf1',
+    'd0e61c29d08631d05e947922c2d53ea30b8dc9a8a0b35deb7a0fc8ab47714be3':
+        '1c3071847b1519c6e470a8913bae56b356d90cccd4e4ac9f0134e44d8ad085b6',
+}
+
+
+def compatible_code_hashes(current, *, target):
     hashes = [current]
+    if target == 'DTR' and current in _DTR_ONLY_AFTER_PRECIPITATION_SCALE_CHANGE:
+        hashes.append(_DTR_ONLY_AFTER_PRECIPITATION_SCALE_CHANGE[current])
     for migration in (
         _LSTM_VISUALIZATION_MIGRATION, _RUN_PROGRESS_MIGRATION,
         _LSTM_COVERAGE_REPORT_MIGRATION, _STATION_MAP_MIGRATION,
@@ -187,8 +207,8 @@ def compatible_code_hashes(current):
     return tuple(hashes)
 
 
-def same_forecast_settings(saved, current, code_key):
+def same_forecast_settings(saved, current, code_key, *, target):
     if not isinstance(saved, dict):
         return False
     saved_hash = saved.get(code_key)
-    return saved_hash in compatible_code_hashes(current[code_key]) and saved == {**current, code_key: saved_hash}
+    return saved_hash in compatible_code_hashes(current[code_key], target=target) and saved == {**current, code_key: saved_hash}

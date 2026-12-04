@@ -246,7 +246,7 @@ class LSTMFORECASTENGINE(ForecastSummary):
 
         return X_arr, y_arr, date_arr, wmo_arr, lat_arr, lon_arr
 
-    def _train_lstm_model(self, X_train, y_train, target_var, epochs=25, batch_size=LSTM_BATCH_SIZE):
+    def _train_lstm_model(self, X_train, y_train, epochs=25, batch_size=LSTM_BATCH_SIZE):
         """Обучение LSTM сети на тензорах истории."""
         torch.manual_seed(LSTM_SEED)
         np.random.seed(LSTM_SEED)
@@ -259,10 +259,9 @@ class LSTMFORECASTENGINE(ForecastSummary):
         scaler.fit(X_train_reshaped)
         X_train_scaled = scaler.transform(X_train_reshaped).reshape(N, seq_len, n_feat)
 
-        # Преобразование целевой переменной
-        y_train_proc = np.log1p(y_train) if target_var == 'Precip' else y_train.copy()
+        # Стандартизация целей по обучающей выборке, отдельно для каждого горизонта.
         y_scaler = StandardScaler()
-        y_matrix = y_train_proc.reshape(N, -1)
+        y_matrix = y_train.reshape(N, -1)
         y_train_scaled = y_scaler.fit_transform(y_matrix).reshape(y_train.shape)
 
         # Создание DataLoader
@@ -308,7 +307,7 @@ class LSTMFORECASTENGINE(ForecastSummary):
             'training': training,
         }}
 
-    def _predict_lstm(self, model, scaler, y_scaler, X_test, target_var):
+    def _predict_lstm(self, model, scaler, y_scaler, X_test):
         """Инференс обученной LSTM модели на тестовых окнах."""
         model.eval()
         N, seq_len, n_feat = X_test.shape
@@ -320,12 +319,7 @@ class LSTMFORECASTENGINE(ForecastSummary):
             raw_out = model(tensor_x).cpu().numpy()
 
         # Обратная денормализация
-        pred_scaled = y_scaler.inverse_transform(raw_out.reshape(N, -1)).reshape(raw_out.shape)
-        if target_var == 'Precip':
-            preds = np.expm1(pred_scaled)
-        else:
-            preds = pred_scaled
-
+        preds = y_scaler.inverse_transform(raw_out.reshape(N, -1)).reshape(raw_out.shape)
         return np.maximum(0.0, preds)
 
     # ==========================================================================
@@ -350,7 +344,8 @@ class LSTMFORECASTENGINE(ForecastSummary):
         try:
             initial = input_file_state((path,))
             metadata = check_forecast_metadata(path, period)
-            if (not same_forecast_settings(metadata.get('run_settings'), settings, 'code_hash') or metadata['source'] != source
+            if (not same_forecast_settings(metadata.get('run_settings'), settings, 'code_hash', target=target)
+                    or metadata['source'] != source
                     or metadata['forecast_mode'] != mode or metadata['target'] != target):
                 raise ValueError('изменились условия расчёта')
             rows = pd.read_csv(path)
@@ -427,7 +422,7 @@ class LSTMFORECASTENGINE(ForecastSummary):
 
                     # 1. Обучение сети
                     t_fit_start = self._timestamp()
-                    model, feat_scaler, y_scaler = self._train_lstm_model(X_train, y_train, target_var, epochs=epochs)
+                    model, feat_scaler, y_scaler = self._train_lstm_model(X_train, y_train, epochs=epochs)
                     t_fit_end = self._timestamp()
                     fit_t = t_fit_end - t_fit_start
                     training.append(training_split(forecast_date, dates_all[train_mask]))
@@ -440,7 +435,7 @@ class LSTMFORECASTENGINE(ForecastSummary):
                     for batch in (scored, ~scored):
                         if batch.any():
                             preds[batch] = self._predict_lstm(
-                                model, feat_scaler, y_scaler, X_test[batch], target_var,
+                                model, feat_scaler, y_scaler, X_test[batch],
                             ).reshape(-1)
                     t_pred_end = self._timestamp()
                     pred_t = t_pred_end - t_pred_start
@@ -534,13 +529,13 @@ class LSTMFORECASTENGINE(ForecastSummary):
 
                     t_fit_start = self._timestamp()
                     model, feat_scaler, y_scaler = self._train_lstm_model(
-                        X_all[train_mask], targets[train_mask], target_var, epochs=epochs,
+                        X_all[train_mask], targets[train_mask], epochs=epochs,
                     )
                     total_fit_time += self._timestamp() - t_fit_start
                     training.append(training_split(dates[test_mask][0], dates[train_mask], horizon_months=targets.shape[1]))
 
                     t_pred_start = self._timestamp()
-                    preds = self._predict_lstm(model, feat_scaler, y_scaler, X_all[test_mask], target_var)
+                    preds = self._predict_lstm(model, feat_scaler, y_scaler, X_all[test_mask])
                     total_pred_time += self._timestamp() - t_pred_start
                     results.append(annual_prediction_rows(
                         anchors.loc[test_mask], preds, targets[test_mask], LSTM_MODEL_NAME, target_var,

@@ -314,6 +314,7 @@ class ForecastHistoryTest(unittest.TestCase):
             months = np.tile(np.arange(1, 13), (len(train), 1))
             offset = train['Date'].dt.year.to_numpy()[:, None] * 100 if target_var == 'DTR' else -1
             np.testing.assert_array_equal(y_train, months + offset)
+            np.testing.assert_array_equal(prepared[2], y_train)
             years_and_stations = set(zip(train['Date'].dt.year, train['WMO']))
             self.assertEqual((2024, 'A') in years_and_stations, year == 2025)
             self.assertNotIn((2024, 'B'), years_and_stations)

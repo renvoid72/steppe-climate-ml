@@ -36,6 +36,19 @@ def monthly_data(first_year, last_year):
 
 
 class TuningTest(TestCase):
+    def test_monthly_precipitation_tuning_averages_targets_in_millimeters(self):
+        release = pd.Timestamp('2023-01-01')
+        train = pd.DataFrame({'Precip': [0.0, 80.0], 'Precip_lag_1': [20.0, 20.0]})
+        test = pd.DataFrame({'Date': [release], 'Precip_lag_1': [20.0]})
+        splits = [(train, test, None, np.array([40.0]), test['Date'].to_numpy())]
+
+        result = select_parameters(
+            splits, 'Precip', 'K-Neighbors', [{'n_neighbors': 2, 'weights': 'uniform'}],
+        )
+
+        self.assertEqual(result['score'], 0.0)
+        self.assertEqual(result['target_scale'], 'mm')
+
     def test_monthly_tuning_uses_only_history_before_each_month_and_ends_in_november(self):
         data = monthly_data(2020, 2024)
         years = TUNING_YEARS[MONTHLY_FORECAST_MODE]
