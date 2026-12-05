@@ -1,10 +1,12 @@
 """Прогресс полного запуска и общий текстовый лог."""
 
 import logging
+import os
 import sys
 import warnings
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from contextvars import ContextVar
+from dataclasses import dataclass
 from threading import Event, RLock, Thread
 from time import perf_counter
 from traceback import format_exception
@@ -20,21 +22,23 @@ def duration(seconds):
 
 
 class MirrorStream:
-    def __init__(self, stream, log, lock):
+    def __init__(self, stream, run):
         self.stream = stream
-        self.log = log
-        self.lock = lock
+        self.run = run
 
     def write(self, text):
-        with self.lock:
-            self.stream.write(text)
-            self.log.write(text)
+        if text:
+            with self.run.lock:
+                self.run.clear_bar()
+                self.stream.write(text)
+                self.run.log.write(text)
+                self.run.line_open = not text.endswith('\n')
         return len(text)
 
     def flush(self):
-        with self.lock:
+        with self.run.lock:
             self.stream.flush()
-            self.log.flush()
+            self.run.log.flush()
 
     def __getattr__(self, name):
         return getattr(self.stream, name)
@@ -55,8 +59,23 @@ class RunLogHandler(logging.Handler):
                 self.run.log.write(self.format(record) + '\n')
 
 
+@dataclass
+class GroupProgress:
+    name: str
+    started: float
+    total: int | None
+    units: str
+    completed: int = 0
+    detail: str = ''
+    extra: str = ''
+
+    def counter(self):
+        total = 1 if self.total is None else self.total
+        return f'{self.completed}/{total} {self.units}'
+
+
 class RunProgress:
-    def __init__(self, path, stages, *, interval=60):
+    def __init__(self, path, stages, *, interval=1):
         self.path = path
         self.stages = stages
         self.interval = interval
@@ -65,15 +84,19 @@ class RunProgress:
         self.records = {}
         self.tuning = []
         self.warning_count = 0
-        self.current = None
-        self.job_name = None
+        self.group = None
+        self.bar_text = ''
+        self.line_open = False
+        self.last_draw = 0
 
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.stack = ExitStack()
         self.log = self.stack.enter_context(self.path.open('w', encoding='utf-8', buffering=1))
-        self.console = self.stack.enter_context(redirect_stdout(MirrorStream(sys.stdout, self.log, self.lock)))
-        self.stack.enter_context(redirect_stderr(MirrorStream(sys.stderr, self.log, self.lock)))
+        self.terminal = sys.stdout
+        self.interactive = self.terminal.isatty() and os.environ.get('TERM') != 'dumb'
+        self.console = self.stack.enter_context(redirect_stdout(MirrorStream(sys.stdout, self)))
+        self.stack.enter_context(redirect_stderr(MirrorStream(sys.stderr, self)))
         token = _active_run.set(self)
         self.stack.callback(_active_run.reset, token)
         self.stack.enter_context(warnings.catch_warnings())
@@ -83,14 +106,16 @@ class RunProgress:
         handler.setFormatter(logging.Formatter('%(levelname)s · %(message)s'))
         root.addHandler(handler)
         self.stack.callback(root.removeHandler, handler)
-        self.started = self.last_status = perf_counter()
-        self.thread = Thread(target=self.heartbeat, name='run-progress', daemon=True)
-        self.thread.start()
+        self.started = perf_counter()
+        if self.interactive:
+            self.thread = Thread(target=self.heartbeat, name='run-progress', daemon=True)
+            self.thread.start()
         return self
 
     def __exit__(self, exc_type, exc, traceback):
         self.stop.set()
-        self.thread.join()
+        if self.interactive:
+            self.thread.join()
         try:
             if exc is not None:
                 # Неудачный запуск тоже оставляет диагностику в логе.
@@ -102,8 +127,11 @@ class RunProgress:
             self.stack.close()
 
     def output(self, message):
-        self.console.write(message + '\n')
-        self.console.flush()
+        with self.lock:
+            if self.line_open:
+                self.console.write('\n')
+            self.console.write(message + '\n')
+            self.console.flush()
 
     def note_warning(self):
         with self.lock:
@@ -113,52 +141,48 @@ class RunProgress:
         self.note_warning()
         self.output(f'Предупреждение · {category.__name__} · {message}')
 
-    def bar(self):
-        sectors = []
-        for stage in self.stages:
-            fill = 40 if stage in self.records and self.records[stage][1] else 0
-            if stage == self.current:
-                fill = min(40, int(40 * (self.done + self.job_fraction) / self.total))
-            cells, partial = divmod(fill, 8)
-            edge = '▏▎▍▌▋▊▉'[partial - 1] if partial else ''
-            sectors.append('█' * cells + edge + '░' * (5 - cells - len(edge)))
-        return '[' + '┃'.join(sectors) + ']'
+    def clear_bar(self):
+        if self.bar_text:
+            self.terminal.write('\r' + ' ' * len(self.bar_text) + '\r')
+            self.terminal.flush()
+            self.bar_text = ''
 
-    def status(self, now, *, force=False):
-        if self.current is None or (not force and now - self.last_status < self.interval):
+    def draw_bar(self, now, *, final=False):
+        group = self.group
+        if not self.interactive or group is None or self.line_open:
             return
-        parts = [self.current]
-        if self.job_name:
-            parts.append(self.job_name)
-            if self.job_total:
-                parts.append(f'{self.job_done}/{self.job_total} {self.units}'.strip())
-            if self.detail:
-                parts.append(self.detail)
-            if self.extra:
-                parts.append(self.extra)
-            parts.append(duration(now - self.detail_started))
-        else:
-            parts.append(duration(now - self.stage_started))
-        self.output(f'{self.bar()}  ' + ' · '.join(parts))
-        self.last_status = now
+        try:
+            columns = os.get_terminal_size(self.terminal.fileno()).columns
+        except (AttributeError, OSError, ValueError):
+            columns = 80
+        percent = group.completed * 100 // group.total if group.total else 0
+        parts = [f'{percent:3d}%', group.counter(), duration(now - group.started)]
+        if not final:
+            parts.extend((group.detail, group.extra))
+        base = ' · '.join(part for part in parts[:3] if part)
+        width = min(24, max(0, columns - len(base) - 4))
+        filled = width * percent // 100
+        bar = '[' + '#' * filled + '-' * (width - filled) + '] '
+        text = (bar + ' · '.join(part for part in parts if part))[:max(1, columns - 1)]
+        if text != self.bar_text:
+            self.terminal.write('\r' + text.ljust(min(len(self.bar_text), max(1, columns - 1))))
+            self.bar_text = text
+            self.terminal.flush()
+        self.last_draw = now
 
     def heartbeat(self):
-        while not self.stop.wait(min(self.interval, 1)):
+        while not self.stop.wait(self.interval):
             with self.lock:
-                self.status(perf_counter())
+                self.draw_bar(perf_counter())
 
     @contextmanager
-    def stage(self, name, total):
+    def stage(self, name):
         with self.lock:
-            self.current = name
-            self.total = max(total, 1)
-            self.done = self.cached = self.job_done = self.job_total = 0
-            self.job_fraction = 0
+            self.cached = 0
             self.note = ''
             self.stage_started = perf_counter()
             warning_start = self.warning_count
             self.output(f'\n{"═" * 10}  {self.stages.index(name) + 1}/{len(self.stages)}  {name}  {"═" * 10}')
-            self.status(self.stage_started, force=True)
         finished = False
         try:
             yield
@@ -167,48 +191,73 @@ class RunProgress:
             with self.lock:
                 elapsed = perf_counter() - self.stage_started
                 self.records[name] = elapsed, finished, self.cached, self.warning_count - warning_start, self.note
-                self.current = None
                 if finished:
-                    suffix = f' · {self.note}' if self.note else ''
-                    self.output(f'{self.bar()}  {name} · {duration(elapsed)}{suffix}')
+                    parts = [name, duration(elapsed)]
+                    if self.cached:
+                        parts.append(f'из кэша {self.cached}')
+                    if self.note:
+                        parts.append(self.note)
+                    self.output(' · '.join(parts))
 
     @contextmanager
     def job(self, name, total, units):
         with self.lock:
-            self.job_name, self.job_total, self.units = name, total, units
-            self.job_started, self.job_done, self.detail, self.extra = perf_counter(), 0, '', ''
-            self.detail_started = self.job_started
-            self.job_fraction = 0
-            self.status(self.job_started)
+            group = self.group = GroupProgress(name, perf_counter(), total, units)
+            self.output(f'Расчёт · {name}')
+            self.draw_bar(group.started)
+        finished = False
         try:
             yield
-            with self.lock:
-                self.done += 1
+            finished = True
         finally:
             with self.lock:
-                self.job_name, self.job_done, self.job_total = None, 0, 0
-                self.job_fraction = 0
+                now = perf_counter()
+                if finished and group.total is None:
+                    group.completed = group.total = 1
+                parts = [name, group.counter(), duration(now - group.started)]
+                if not finished:
+                    parts.append('прервано')
+                elif not group.total or not group.completed:
+                    parts.append('пропущено')
+                elif group.completed < group.total:
+                    parts.append('выполнено частично')
+                else:
+                    parts.insert(0, 'Готово')
+                summary = ' · '.join(part for part in parts if part)
+                if self.interactive and finished and group.completed and group.completed == group.total:
+                    self.draw_bar(now, final=True)
+                    if self.bar_text:
+                        self.terminal.write('\n')
+                        self.terminal.flush()
+                        self.bar_text = ''
+                        self.log.write(summary + '\n')
+                    else:
+                        self.output(summary)
+                else:
+                    self.output(summary)
+                self.group = None
 
-    def update(self, completed, detail, total, units):
+    def update(self, completed, detail, total, units, skipped):
         with self.lock:
-            now = perf_counter()
-            if self.job_name is not None:
+            group = self.group
+            if group is not None:
                 if total is not None:
-                    self.job_total, self.units = total, units
-                    self.job_done = min(self.job_done, total)
+                    group.total, group.units = total, units
+                if skipped:
+                    group.total -= skipped
                 if completed is not None:
-                    self.job_done = min(completed, self.job_total)
-                self.job_fraction = max(self.job_fraction, self.job_done / max(1, self.job_total))
-                if detail != self.detail:
-                    self.detail_started = now
-                self.detail = detail
-                self.extra = ''
-            self.status(now)
+                    group.completed = completed
+                group.detail = detail
+                group.extra = ''
+                if self.interactive:
+                    now = perf_counter()
+                    if not self.bar_text or now - self.last_draw >= 0.1:
+                        self.draw_bar(now)
 
     def update_extra(self, detail):
         with self.lock:
-            self.extra = detail
-            self.status(perf_counter())
+            if self.group is not None:
+                self.group.extra = detail
 
     def summary(self):
         self.output('\n══════════  Итоги запуска  ══════════')
@@ -232,20 +281,20 @@ class RunProgress:
         self.output(f'Лог · {self.path}')
 
 
-def run_step(name, total=1):
+def run_step(name):
     run = _active_run.get()
-    return run.stage(name, total) if run is not None else nullcontext()
+    return run.stage(name) if run is not None else nullcontext()
 
 
-def progress_job(name, total=0, units=''):
+def progress_job(name, total=None, units='операций'):
     run = _active_run.get()
     return run.job(name, total, units) if run is not None else nullcontext()
 
 
-def progress_update(completed=None, detail='', *, total=None, units=''):
+def progress_update(completed=None, detail='', *, total=None, units='операций', skipped=0):
     run = _active_run.get()
     if run is not None:
-        run.update(completed, detail, total, units)
+        run.update(completed, detail, total, units, skipped)
 
 
 def progress_extra(detail):

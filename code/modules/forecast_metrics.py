@@ -99,3 +99,16 @@ def calculate_climatology_comparison(predictions, climatology, target_var):
 def format_forecast_metrics(rows, *, padding=''):
     table = pd.DataFrame(rows).to_string(index=False, float_format='{:.4f}'.format, na_rep='—')
     return indent(table, padding)
+
+
+def format_forecast_summary(model, rows):
+    regional, stations = rows
+    if not stations['N']:
+        return f'  {model} · нет сопоставимых пар для оценки'
+    unit = regional['Ед. ошибки']
+    r2 = f"{regional['R2']:.4f}" if pd.notna(regional['R2']) else '—'
+    return (
+        f"  {model} · регион MAE {regional['MAE']:.4f} {unit}, "
+        f"RMSE {regional['RMSE']:.4f} {unit}, R² {r2} · "
+        f"станции MAE {stations['MAE']:.4f} {unit} (пар {stations['N']})"
+    )

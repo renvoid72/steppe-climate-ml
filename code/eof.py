@@ -168,13 +168,16 @@ def export_historical_eof_series(*, inputs=None):
         ('CRU_CEDA', load_cru_ceda_monthly, 1920, VALIDATION_END_YEAR),
         ('Meteo_RU', load_meteo_ru_monthly, 1960, ANALYSIS_YEAR),
     )
-    for index, (dataset, load_monthly, start_year, end_year) in enumerate(datasets):
-        progress_update(index, dataset, total=len(datasets), units='источников')
+    progress_update(0, total=len(datasets), units='источников')
+    completed = 0
+    for dataset, load_monthly, start_year, end_year in datasets:
+        progress_update(completed, dataset)
         print(f'   Обработка {dataset} ({start_year}-{end_year} гг.)...')
         try:
             monthly = load_monthly(inputs=inputs)
         except (OSError, ValueError) as error:
             print(f'   ! Ошибка при чтении {dataset}: {error}')
+            progress_update(skipped=1)
             continue
 
         path = EOF_DIR / f'{dataset}_EOF_TimeSeries_{start_year}-{end_year}.xlsx'
@@ -196,6 +199,8 @@ def export_historical_eof_series(*, inputs=None):
                 else:
                     merged = pd.DataFrame({'Статус': ['Недостаточно данных для трёх компонент']})
                 merged.to_excel(writer, sheet_name=region, index=False)
+        completed += 1
+        progress_update(completed)
         print(f'   -> Файл успешно сохранен: {path.name}')
 
 
@@ -309,15 +314,18 @@ def main(*, inputs=None, geography=None, validation=None):
             }
 
             # Расчет PCA отдельно по сезонам
-            for index, (s_name, s_info) in enumerate(seasons_def.items()):
-                progress_update(index, s_info['name_ru'])
+            completed = 0
+            for s_name, s_info in seasons_def.items():
+                progress_update(completed, s_info['name_ru'])
                 detail_print(f"      Разложение для сезона: {s_info['name_ru']}...")
                 season_matrix = matrix.loc[matrix.index.month.isin(s_info['months'])]
                 try:
                     pcs, pca, stations = fit_eof(season_matrix, n_components=3)
                 except EOFDataUnavailable as error:
                     print(f"        Пропуск ({s_info['name_ru']}): {error}")
+                    progress_update(skipped=1)
                     continue
+                completed += 1
                 loadings = pca.components_
                 explained_var = pca.explained_variance_ratio_ * 100
 
@@ -415,8 +423,9 @@ def main(*, inputs=None, geography=None, validation=None):
             variance_path = EOF_DIR / item['variance_filename']
             if period[1] != validation.end_year:
                 variance_path = variance_path.with_stem(f'{variance_path.stem}_{period_label}')
-            progress_update(len(seasons_def), 'дисперсия по регионам')
+            progress_update(completed, 'дисперсия по регионам')
             export_all_components_variance(df, variance_path, period)
+            progress_update(completed + 1)
 
     # Шаг 3. Сохранение отчета по дисперсии
     print("\n3. Сохранение отчета по дисперсии...")

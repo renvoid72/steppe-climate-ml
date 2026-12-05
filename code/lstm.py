@@ -33,7 +33,7 @@ from modules.forecast_metadata import (
     check_forecast_metadata, input_file_state, same_forecast_settings, save_forecast_result, training_split,
 )
 from modules.forecast_metrics import (
-    paired_predictions, station_month_climatology,
+    format_forecast_summary, paired_predictions, station_month_climatology,
 )
 from modules.model_parameters import MONTHLY_FORECAST_MODE
 from modules.project_settings import (
@@ -42,7 +42,7 @@ from modules.project_settings import (
 )
 from modules.prepare_cru import ensure_cru_csv
 from modules.reporting import DualLogger, ForecastSummary, report_print
-from modules.run_progress import progress_extra, progress_job, progress_update, run_step, stage_cache
+from modules.run_progress import full_run_active, progress_extra, progress_job, progress_update, run_step, stage_cache
 from modules.validation_results import ValidationResults
 
 # --- СИСТЕМНЫЕ ПУТИ ---
@@ -359,10 +359,12 @@ class LSTMFORECASTENGINE(ForecastSummary):
         stage_cache()
         if mode == ANNUAL_FORECAST_MODE and not rows.empty:
             print_monthly_errors(paired_predictions(rows), emit=report_print)
-        self.add_result(
+        metrics = self.add_result(
             rows, normals, block, source['dataset'], target, LSTM_MODEL_NAME, timing,
             evaluation_period=period if mode == ANNUAL_FORECAST_MODE else None,
         )
+        if full_run_active():
+            print(format_forecast_summary(LSTM_MODEL_NAME, metrics))
         return True
 
     def run_standard_forecast(self, target_year, dataset_name, *, target_month=None, force=False):
@@ -386,13 +388,14 @@ class LSTMFORECASTENGINE(ForecastSummary):
         epochs = LSTM_MONTHLY_EPOCHS
         STD_CSV_DIR.mkdir(parents=True, exist_ok=True)
         for target_var in ['DTR', 'Precip']:
-            with progress_job(f'{dataset_name} · {target_var} · {period}', len(forecast_dates), 'выпусков'):
-                fname = forecast_filename(dataset_name, target_var, target_year, month=target_month)
-                settings = self._run_settings(epochs)
-                block = f'Стандартный прогноз ({period})'
-                if self._reuse(STD_CSV_DIR / fname, evaluation_period, source, settings, MONTHLY_FORECAST_MODE,
-                               target_var, block, climatology, force):
-                    continue
+            fname = forecast_filename(dataset_name, target_var, target_year, month=target_month)
+            settings = self._run_settings(epochs)
+            block = f'Стандартный прогноз ({period})'
+            if self._reuse(STD_CSV_DIR / fname, evaluation_period, source, settings, MONTHLY_FORECAST_MODE,
+                           target_var, block, climatology, force):
+                continue
+            label = f'Помесячный прогноз · {dataset_name} · {target_var} · LSTM · {period}'
+            with progress_job(label, len(forecast_dates), 'обучений'):
                 report_print(f"\n---> Параметр: {target_var} <---")
                 report_print(f"\n  * Модель: {LSTM_MODEL_NAME}")
 
@@ -405,13 +408,14 @@ class LSTMFORECASTENGINE(ForecastSummary):
                 total_fit_time = 0.0
                 total_pred_time = 0.0
 
-                for index, forecast_date in enumerate(forecast_dates):
-                    progress_update(index, f"{forecast_date:%Y-%m}")
+                for forecast_date in forecast_dates:
+                    progress_update(detail=f'{forecast_date:%Y-%m}')
 
                     train_mask = (dates_all < forecast_date) & has_fact
                     test_mask = (dates_all == forecast_date)
 
                     if not np.any(train_mask) or not np.any(test_mask):
+                        progress_update(detail=f'{forecast_date:%Y-%m} · пропуск', skipped=1)
                         continue
 
                     X_train, y_train = X_all[train_mask], y_all[train_mask]
@@ -426,6 +430,7 @@ class LSTMFORECASTENGINE(ForecastSummary):
                     t_fit_end = self._timestamp()
                     fit_t = t_fit_end - t_fit_start
                     training.append(training_split(forecast_date, dates_all[train_mask]))
+                    progress_update(len(training), f'{forecast_date:%Y-%m}')
 
                     # 2. Инференс прогноза
                     t_pred_start = self._timestamp()
@@ -456,8 +461,6 @@ class LSTMFORECASTENGINE(ForecastSummary):
                             'Target_Var': target_var
                         })
 
-                    progress_update(index + 1, f"{forecast_date:%Y-%m} · готово")
-
                 df_out = pd.DataFrame(all_res_rows, columns=FORECAST_COLUMNS)
                 # Сохранение CSV
                 df_out = df_out.round({'Forecast': 4, 'Fact': 4})
@@ -470,8 +473,10 @@ class LSTMFORECASTENGINE(ForecastSummary):
                     STD_CSV_DIR / fname, df_out, source=source, mode=MONTHLY_FORECAST_MODE, target=target_var,
                     evaluation_period=evaluation_period, models=models, run_settings=settings,
                 )
-                self.add_result(df_out, climatology, block, dataset_name, target_var, LSTM_MODEL_NAME, timing)
-                print(f"  Сохранено · {fname}")
+                metrics = self.add_result(df_out, climatology, block, dataset_name, target_var, LSTM_MODEL_NAME, timing)
+            print(f"  Сохранено · {fname}")
+            if full_run_active():
+                print(format_forecast_summary(LSTM_MODEL_NAME, metrics))
 
 
     # ==========================================================================
@@ -503,13 +508,14 @@ class LSTMFORECASTENGINE(ForecastSummary):
         history = df_full.loc[df_full['Year'] < final_year]
         VAL_CSV_DIR.mkdir(parents=True, exist_ok=True)
         for target_var in ['DTR', 'Precip']:
-            with progress_job(f'{dataset_name} · {target_var} · по годам', len(test_years), 'выпусков'):
-                fname = validation_filename(dataset_name, target_var, split_year, final_year)
-                settings = self._run_settings(epochs)
-                block = f'Валидация ({split_year}-{final_year})'
-                if self._reuse(VAL_CSV_DIR / fname, evaluation_period, source, settings, ANNUAL_FORECAST_MODE,
-                               target_var, block, climatology, force):
-                    continue
+            fname = validation_filename(dataset_name, target_var, split_year, final_year)
+            settings = self._run_settings(epochs)
+            block = f'Валидация ({split_year}-{final_year})'
+            if self._reuse(VAL_CSV_DIR / fname, evaluation_period, source, settings, ANNUAL_FORECAST_MODE,
+                           target_var, block, climatology, force):
+                continue
+            label = f'Годовая валидация · {dataset_name} · {target_var} · LSTM · {split_year}–{final_year}'
+            with progress_job(label, len(test_years), 'обучений'):
                 report_print(f"\n---> Параметр: {target_var} <---")
                 report_print(f"\n  * Модель: {LSTM_MODEL_NAME}")
 
@@ -522,9 +528,10 @@ class LSTMFORECASTENGINE(ForecastSummary):
                 total_fit_time = 0.0
                 total_pred_time = 0.0
 
-                for index, (train_mask, test_mask) in enumerate(annual_splits(anchors, targets, test_years)):
-                    progress_update(index, str(test_years[index]))
+                for year, (train_mask, test_mask) in zip(test_years, annual_splits(anchors, targets, test_years), strict=True):
+                    progress_update(detail=str(year))
                     if not np.any(train_mask) or not np.any(test_mask):
+                        progress_update(detail=f'{year} · пропуск', skipped=1)
                         continue
 
                     t_fit_start = self._timestamp()
@@ -533,6 +540,7 @@ class LSTMFORECASTENGINE(ForecastSummary):
                     )
                     total_fit_time += self._timestamp() - t_fit_start
                     training.append(training_split(dates[test_mask][0], dates[train_mask], horizon_months=targets.shape[1]))
+                    progress_update(len(training), str(year))
 
                     t_pred_start = self._timestamp()
                     preds = self._predict_lstm(model, feat_scaler, y_scaler, X_all[test_mask])
@@ -540,8 +548,6 @@ class LSTMFORECASTENGINE(ForecastSummary):
                     results.append(annual_prediction_rows(
                         anchors.loc[test_mask], preds, targets[test_mask], LSTM_MODEL_NAME, target_var,
                     ))
-
-                    progress_update(index + 1, f"{test_years[index]} · готово")
 
                 df_out = pd.concat(results, ignore_index=True) if results else pd.DataFrame(columns=FORECAST_COLUMNS)
                 # Сохранение CSV
@@ -558,11 +564,13 @@ class LSTMFORECASTENGINE(ForecastSummary):
                 )
                 if not df_out.empty:
                     print_monthly_errors(paired_predictions(df_out), emit=report_print)
-                self.add_result(
+                metrics = self.add_result(
                     df_out, climatology, block, dataset_name, target_var, LSTM_MODEL_NAME, timing,
                     evaluation_period=evaluation_period,
                 )
-                print(f"  Сохранено · {fname}")
+            print(f"  Сохранено · {fname}")
+            if full_run_active():
+                print(format_forecast_summary(LSTM_MODEL_NAME, metrics))
 
         return final_year
 
@@ -579,7 +587,7 @@ def main(*, force=False, inputs=None, no_cudnn=False, geography=None):
         device_info = f"CPU ({cpu_count} ядер/потоков)"
 
     backend = torch.backends.cudnn.flags(enabled=False) if cuda_available and no_cudnn else nullcontext()
-    with run_step('LSTM', 12), backend, DualLogger(REPORT_FILE):
+    with run_step('LSTM'), backend, DualLogger(REPORT_FILE):
         t_global_start = time.perf_counter()
 
         print(f"\n>>> [ИНФОРМАЦИЯ О СИСТЕМЕ] Вычисления выполняются на устройстве: {device_info} <<<\n")
@@ -624,7 +632,7 @@ def main(*, force=False, inputs=None, no_cudnn=False, geography=None):
         RESULTS_DIR, start_year=VALIDATION_START_YEAR, end_year=VALIDATION_END_YEAR,
         end_year_by_dataset=end_year_by_dataset,
     )
-    with run_step('Карты и графики LSTM', 8):
+    with run_step('Карты и графики LSTM'):
         render_forecast_outputs(PROJECT_DIR, RESULTS_DIR, year=ANALYSIS_YEAR, geography=geography, validation=validation)
 
 

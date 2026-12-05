@@ -177,6 +177,7 @@ def generate_excel_reports(dataset_info, evaluation_period):
             for column, width in [('A', 24), ('B', 86), ('C', 48)]:
                 writer.sheets['Покрытие'].column_dimensions[column].width = width
 
+    progress_update(len(dataset_info), total=len(dataset_info), units='файлов')
     print("   -> Отчеты Excel успешно сохранены.")
 
 
@@ -268,6 +269,7 @@ def generate_fact_only_excel_reports(fact_datasets):
                     monthly_table.to_excel(writer, sheet_name=sheet_name, startcol=0, index=False)
                     annual_table.to_excel(writer, sheet_name=sheet_name, startcol=7, index=False)
 
+    progress_update(len(fact_datasets), total=len(fact_datasets), units='источников')
     print("   -> Отчеты Excel с фактическими данными за весь период успешно сохранены.")
 
 
@@ -312,6 +314,7 @@ def calculate_and_save_metrics(raw_datasets, fact_datasets, evaluation_period):
             f.write(format_forecast_metrics(rows) + "\n\n")
             f.write("=" * 70 + "\n\n")
 
+    progress_update(len(raw_datasets), total=len(raw_datasets), units='таблиц')
     print(f"   -> Метрики точности сохранены в: {output_path.name}")
 
 
@@ -464,6 +467,7 @@ def generate_map_atlas(dataset_info, *, geography=None):
                 
             detail_print(f"   [{dataset} {var}] {title_time}. Сохранено карт: {len(maps)}")
 
+    progress_update(len(atlas_rows) * 13, total=len(atlas_rows) * 13, units='срезов')
     print(f"\n   -> Атлас сгенерирован! Создано {total_maps} карт в форматах PNG и TIFF.")
 
 
@@ -505,9 +509,9 @@ def main(*, inputs=None, geography=None, validation=None):
     
     # Шаг 3.1 и 3.2. Отчеты Excel только с фактическими данными за весь доступный период
     print()
-    with progress_job('Excel · исторические ряды'):
-        fact_datasets = load_full_fact_data(inputs=inputs)
-        if fact_datasets:
+    fact_datasets = load_full_fact_data(inputs=inputs)
+    if fact_datasets:
+        with progress_job('Excel · исторические ряды'):
             generate_fact_only_excel_reports(fact_datasets)
     
     if dataset_info:
@@ -515,7 +519,7 @@ def main(*, inputs=None, geography=None, validation=None):
         with progress_job('Метрики'):
             calculate_and_save_metrics(dataset_info, fact_datasets, validation.evaluation_period)
         print()
-        with progress_job('Атлас'):
+        with progress_job('Атлас', 0, 'срезов'):
             generate_map_atlas(dataset_info, geography=geography)
     
     print(f"\n>>> РАБОТА ЗАВЕРШЕНА! Отчеты и атлас находятся в: {ANALYTICS_DIR} <<<")

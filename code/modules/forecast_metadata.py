@@ -192,10 +192,40 @@ _DTR_ONLY_AFTER_PRECIPITATION_SCALE_CHANGE = {
 }
 
 
+# Вывод отдельных шкал (#87) не меняет прогнозы. Пары учитывают LF и CRLF.
+_GROUP_PROGRESS_MIGRATION = {
+    'c47a644aa8d83e9bb2503e951208ec6db072a6cb3873102ce6f85100aa25f52c':
+        '10d1313cd09d2d25fe61eb1c0628a2d776989e51e3d42c765f108fd8596da1ea',
+    '89499197f1f3f878fd433edb5a37eedd9f271e1f9c558b61a99f7e5c7d6d1f9a':
+        '72286b6dcbc5a0a9e31596ec507cda56f0879688b3eea1885a7b9c8fd2550a75',
+    'ed40385ce18cebe1791f5462da409692762e74bd97e398b9ec6ca34505af93fb':
+        '6e19afb17e850ee5c88a8c952d395e3ce2352e9b2ec04fce795a24210aa5f3a6',
+    '7008bd1fd47d4a3267a297956375ba569e773794319235bff8b76732303b5009':
+        'd0e61c29d08631d05e947922c2d53ea30b8dc9a8a0b35deb7a0fc8ab47714be3',
+}
+
+
+# Краткие метрики в консоли сохраняют совместимость с результатами #87.
+_FORECAST_SUMMARY_MIGRATION = {
+    '96a7a7ecc54588aa0730ff493662c87017773870461db74d84be18e269ee341f':
+        'c47a644aa8d83e9bb2503e951208ec6db072a6cb3873102ce6f85100aa25f52c',
+    '1ca831e3020df9c94ec86eaae130cf27ca05b25d0fc126dd7ab63301d7f52afe':
+        '89499197f1f3f878fd433edb5a37eedd9f271e1f9c558b61a99f7e5c7d6d1f9a',
+    'cea5fd4d806d703ada2015a0aef282798410b62d731214b53269412991bb31d3':
+        'ed40385ce18cebe1791f5462da409692762e74bd97e398b9ec6ca34505af93fb',
+    '36791b33dddd261ae478fb7498d7922cf42359424b53175cc4da480ae72cdeab':
+        '7008bd1fd47d4a3267a297956375ba569e773794319235bff8b76732303b5009',
+}
+
+
 def compatible_code_hashes(current, *, target):
     hashes = [current]
-    if target == 'DTR' and current in _DTR_ONLY_AFTER_PRECIPITATION_SCALE_CHANGE:
-        hashes.append(_DTR_ONLY_AFTER_PRECIPITATION_SCALE_CHANGE[current])
+    for migration in (_FORECAST_SUMMARY_MIGRATION, _GROUP_PROGRESS_MIGRATION):
+        previous = migration.get(hashes[-1])
+        if previous is not None:
+            hashes.append(previous)
+    if target == 'DTR' and hashes[-1] in _DTR_ONLY_AFTER_PRECIPITATION_SCALE_CHANGE:
+        hashes.append(_DTR_ONLY_AFTER_PRECIPITATION_SCALE_CHANGE[hashes[-1]])
     for migration in (
         _LSTM_VISUALIZATION_MIGRATION, _RUN_PROGRESS_MIGRATION,
         _LSTM_COVERAGE_REPORT_MIGRATION, _STATION_MAP_MIGRATION,

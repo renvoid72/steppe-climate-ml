@@ -274,6 +274,7 @@ class SteppeClimateLoader:
             except Exception as error:
                 logger.warning('METEO_RU, станция %s: ошибка обработки, станция пропущена: %s', wmo_id, error)
                 
+        progress_update(total, total=total, units='станций')
         self.final_data = pd.concat(all_dfs, ignore_index=True) if all_dfs else pd.DataFrame()
         self.final_meta = pd.DataFrame(valid_meta)
 
@@ -494,7 +495,7 @@ class SteppeClimateLoader:
             ('сохранение наблюдений', self.step_4_save),
         ):
             try:
-                progress_update(detail=stage, total=0)
+                progress_update(detail=stage)
                 step()
             except Exception as error:
                 logger.error('Критический сбой METEO_RU, %s: %s', stage, error)

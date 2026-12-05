@@ -151,6 +151,7 @@ def prepare_cru(base_dir, region=REGION):
         'grid_step_degrees': 0.5,
         'command': 'python code/modules/prepare_cru.py',
     })
+    progress_update(len(SOURCE_URLS) + 1)
 
 
 def ensure_cru_csv(base_dir):
