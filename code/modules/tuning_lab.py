@@ -29,7 +29,7 @@ from .model_parameters import (
 )
 from .monthly_features import monthly_splits, prepare_forecast_period, select_model_rows
 from .project_settings import DEFAULT_MLP_WORKERS, MLP_WORKER_CHOICES, mlp_diagnostics_dir, results_dir
-from .run_progress import detail_print, duration, progress_job, progress_update, report_tuning_time
+from .run_progress import detail_print, progress_job, progress_update, report_tuning_time
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 TUNING_YEARS = {
@@ -125,14 +125,14 @@ def select_parameters(splits, target_var, model_name, candidates, *, diagnostics
                 warnings.warn_explicit(*warning)
             forecasts.update({index: values.ravel()[observed] for index, values in enumerate(predictions)})
             results.append(pd.DataFrame(forecasts))
-            completed += len(candidates)
+            completed += len(predictions)
             progress_update(completed, 'выпуски MLP готовы')
         pending.clear()
 
     for train, test, train_targets, facts, dates in splits:
         observed = np.isfinite(facts.ravel())
         if len(train) < min_train_size or not observed.any():
-            progress_update(completed, 'выпуск пропущен')
+            progress_update(completed, 'выпуск пропущен', skipped=len(candidates))
             continue
         release = pd.Timestamp(dates[0])
         progress_update(completed, f'выпуск {release:%Y-%m}')
@@ -151,12 +151,13 @@ def select_parameters(splits, target_var, model_name, candidates, *, diagnostics
                 model.fit(X_train, train_targets)
             else:
                 diagnostics.fit(model, X_train, train_targets, date=release, mode=mode, dataset=dataset, target=target_var)
-            forecasts[index] = clip_regression_predictions(model.predict(X_test)).ravel()[observed]
             completed += 1
-        progress_update(completed, f'выпуск {release:%Y-%m} · готово')
+            progress_update(completed, f'выпуск {release:%Y-%m} · кандидат {index + 1}/{len(candidates)}')
+            forecasts[index] = clip_regression_predictions(model.predict(X_test)).ravel()[observed]
         results.append(pd.DataFrame(forecasts))
 
     finish_mlp()
+    progress_update(completed, total=completed, units='обучений')
     if not results:
         raise ValueError(f'{model_name}, {target_var}: нет общей выборки для оценки кандидатов.')
     paired = pd.concat(results, ignore_index=True)
@@ -209,9 +210,10 @@ def tune_dataset(monthly, dataset_name, source, mode, years, active_records, *, 
         release_count = len(years)
 
     results = {}
+    group = 'Помесячный подбор' if is_monthly else 'Годовой подбор'
     for target_var, models in BEST_PARAMS[dataset_name].items():
         for model_name, baseline in models.items():
-            label = f'{dataset_name} · {target_var} · {model_name} · {mode}'
+            label = f'{group} · {dataset_name} · {target_var} · {model_name}'
             detail_print(label, flush=True)
             # Прежний помесячный подбор мог учитывать зарезервированный декабрь.
             initial = baseline if is_monthly else active_records[target_var][model_name]['parameters']
@@ -229,9 +231,8 @@ def tune_dataset(monthly, dataset_name, source, mode, years, active_records, *, 
                     diagnostics.save(diagnostics_dir / f'{mode}_{dataset_name}_{target_var}_{period}.json')
             result.update(metadata)
             results[mode, dataset_name, target_var, model_name] = result
-            detail_print(f"  {label} · {duration(elapsed)} · MAE={result['score']:.4f}")
+            print(f"  Лучшая региональная MAE {result['score']:.4f} · параметры {result['parameters']}")
             detail_print(f"  месяцев={result['n_months']}, пар={result['n_station_months']}")
-            detail_print(f"  {result['parameters']}")
     return results
 
 

@@ -19,7 +19,8 @@ from .annual_forecast import (
 )
 from .cru_loader import load_monthly_cru
 from .forecast_metrics import (
-    calculate_climatology_comparison, format_forecast_metrics, paired_predictions, station_month_climatology,
+    calculate_climatology_comparison, format_forecast_metrics, format_forecast_summary, paired_predictions,
+    station_month_climatology,
 )
 from .forecast_metadata import (
     check_forecast_metadata, compatible_code_hashes, input_file_state, same_forecast_settings,
@@ -321,15 +322,25 @@ class BaseForecaster:
             return False
         print(f'  [SKIP] {filename}: используется актуальный CSV.')
         stage_cache()
+        by_model = cached.groupby('Model', sort=False)
         if full_run_active():
+            self._print_forecast_group_metrics(by_model, climatology, target_var)
             return True
         if climatology is None:
             print("    Для сравнения с климатологией нужны исходные месячные ряды.")
-        for model_name, rows in cached.groupby('Model', sort=False):
+        for model_name, rows in by_model:
             print(f"    {model_name}")
             metrics = calculate_climatology_comparison(rows, climatology, target_var)
             print(format_forecast_metrics(metrics, padding='      '))
         return True
+
+    @staticmethod
+    def _print_forecast_group_metrics(by_model, climatology, target):
+        summaries = [
+            format_forecast_summary(model, calculate_climatology_comparison(rows, climatology, target))
+            for model, rows in by_model
+        ]
+        print('\n'.join(summaries) if summaries else '  Нет сопоставимых пар для оценки')
 
     def _cache_settings(self, dataset_name, target, hashes):
         return {**hashes, 'dataset': dataset_name, 'target': target, 'mode': self.forecast_mode,
@@ -450,9 +461,10 @@ class BaseForecaster:
                 name for name in runs
                 if self._can_predict(df_train, df_test, name, target_var, dataset_name)
             ]
+            skipped = len(runs) - len(eligible)
+            if skipped:
+                progress_update(completed, 'пропуск обучений без данных', skipped=skipped)
             if not eligible:
-                completed += 1
-                progress_update(completed, 'выпуск пропущен')
                 continue
             release = df_test['Date'].iat[0]
             detail_print(f'    Выпуск {release:%Y-%m}, моделей: {len(eligible)}', flush=True)
@@ -470,12 +482,11 @@ class BaseForecaster:
                     df_train, df_test, name, target_var, dataset_name,
                     y_train=y_train, mode=self.forecast_mode, timings=timings, prepared=prepared,
                 )
+                completed += 1
+                progress_update(completed, f'{release:%Y-%m} · {name}')
                 training.append(record)
                 results.append(prediction_rows(df_test, predictions, facts, name, target_var))
-            if self.mlp_workers == 1 or MLP_NAME not in eligible:
-                completed += 1
-                progress_update(completed, f'{release:%Y-%m} · готово')
-            elif len(pending) == self.mlp_workers:
+            if len(pending) == self.mlp_workers:
                 finish_mlp()
             del prepared
 
@@ -510,14 +521,14 @@ class StandardForecaster(BaseForecaster):
         eligible_forecasts = None
 
         for target_var in ['DTR', 'Precip']:
-            with progress_job(f'{dataset_name} · {target_var} · {period}', len(forecast_dates), 'выпусков'):
-                fname = forecast_filename(dataset_name, target_var, target_year, month=target_month)
+            fname = forecast_filename(dataset_name, target_var, target_year, month=target_month)
+            if self._report_cached_metrics(
+                fname, dataset_name, target_var, climatology, hashes, evaluation_period, force=force,
+            ):
+                continue
 
-                if self._report_cached_metrics(
-                    fname, dataset_name, target_var, climatology, hashes, evaluation_period, force=force,
-                ):
-                    continue
-
+            label = f'Помесячный прогноз · {dataset_name} · {target_var} · {period}'
+            with progress_job(label, len(forecast_dates) * len(self.model_classes), 'обучений'):
                 if df_full.empty:
                     raise ValueError(f'{dataset_name}: нет месячных рядов для пересчёта {fname}.')
 
@@ -560,7 +571,9 @@ class StandardForecaster(BaseForecaster):
                     all_predictions, fname, dataset_name, hashes, source=source, target=target_var,
                     evaluation_period=evaluation_period, models=models,
                 )
-                print(f"  -> Сохранено: {fname}")
+            print(f"  -> Сохранено: {fname}")
+            if full_run_active():
+                self._print_forecast_group_metrics(zip(models, all_predictions, strict=True), climatology, target_var)
 
 # ============================================================================
 # ДОЛГОСРОЧНАЯ ВАЛИДАЦИЯ ПРЯМОГО ПРОГНОЗА НА 12 МЕСЯЦЕВ
@@ -587,13 +600,14 @@ class LongTermValidator(BaseForecaster):
         evaluation_period = (f'{split_year}-01', f'{end_year}-12' if end_year is not None else None)
         features = None
         for target_var in ['DTR', 'Precip']:
-            with progress_job(f'{dataset_name} · {target_var}', len(test_years), 'выпусков'):
-                fname = validation_filename(dataset_name, target_var, split_year, final_year)
-                if self._report_cached_metrics(
-                    fname, dataset_name, target_var, climatology, hashes, evaluation_period, force=force,
-                ):
-                    continue
+            fname = validation_filename(dataset_name, target_var, split_year, final_year)
+            if self._report_cached_metrics(
+                fname, dataset_name, target_var, climatology, hashes, evaluation_period, force=force,
+            ):
+                continue
 
+            label = f'Годовая валидация · {dataset_name} · {target_var} · {split_year}–{final_year}'
+            with progress_job(label, len(test_years) * len(self.model_classes), 'обучений'):
                 if features is None:
                     candidates = prepare_annual_features(df_full, final_year)
                     features = select_model_rows(candidates)
@@ -637,5 +651,7 @@ class LongTermValidator(BaseForecaster):
                     all_predictions, fname, dataset_name, hashes, source=source, target=target_var,
                     evaluation_period=evaluation_period, models=models,
                 )
-                print(f"  -> Результаты валидации сохранены в {fname}")
+            print(f"  -> Результаты валидации сохранены в {fname}")
+            if full_run_active():
+                self._print_forecast_group_metrics(zip(models, all_predictions, strict=True), climatology, target_var)
         return final_year

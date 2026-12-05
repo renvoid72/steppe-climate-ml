@@ -22,6 +22,7 @@ from modules.forecast_metrics import (
 )
 from modules.monthly_features import create_forecast_features, prepare_forecast_period, select_model_rows
 from modules.project_settings import cru_csv_path, forecast_filename, validation_filename
+from modules.run_progress import RunProgress, run_step
 
 
 class ForecastMetricsTest(unittest.TestCase):
@@ -427,6 +428,28 @@ class ForecastCacheFreshnessTest(unittest.TestCase):
             standard=standard.output_dir / forecast_filename(dataset, 'DTR', 2024),
             annual=validator.output_dir / validation_filename(dataset, 'DTR', 2024, 2024),
         )
+
+    def test_full_run_reports_the_same_metrics_for_fresh_and_cached_forecasts(self):
+        standard, validator = self.create_engines()
+        logs = []
+        stages = ('Помесячный прогноз', 'Годовая валидация')
+        for label in ('fresh', 'cached'):
+            log_path = self.base / f'{label}.txt'
+            with RunProgress(log_path, stages):
+                with run_step(stages[0]):
+                    standard.run(2024, 'CRU_CEDA', target_month=12)
+                with run_step(stages[1]):
+                    validator.run(2024, 'CRU_CEDA', end_year=2024)
+            logs.append(log_path.read_text(encoding='utf-8'))
+
+        fresh, cached = logs
+        fresh_metrics = [line for line in fresh.splitlines() if ' · регион MAE ' in line]
+        cached_metrics = [line for line in cached.splitlines() if ' · регион MAE ' in line]
+        self.assertEqual(len(fresh_metrics), 4)
+        self.assertEqual(fresh_metrics, cached_metrics)
+        self.assertIn('RMSE 0.0000 °C, R² —', fresh)
+        self.assertIn('RMSE 0.0000 мм', fresh)
+        self.assertEqual(cached.count('[SKIP]'), 4)
 
     def test_recalculates_after_input_changes_under_the_same_name(self):
         initial = self.run_engines('CRU_CEDA')

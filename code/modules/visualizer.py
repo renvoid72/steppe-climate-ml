@@ -526,6 +526,7 @@ class StandardForecastVisualizer(BaseVisualizer):
                         self._plot_season_maps(season_rows, dataset, var, season, year, title)
                     progress_update(len(seasons), RU_TITLES["Winter"])
                     self._plot_winter(df, dataset, var, year)
+                    progress_update(len(seasons) + 1)
                 except Exception:
                     logger.exception('Ошибка построения графиков и карт по CSV %s', path)
 
@@ -542,7 +543,7 @@ class ValidationVisualizer(BaseVisualizer):
                 self.results_dir, start_year=start_year, end_year=end_year, end_year_by_dataset=end_year_by_dataset,
             )
         for dataset, var in product(DATASETS, TARGETS):
-            with progress_job(f'{dataset} · {var} · валидация'):
+            with progress_job(f'{dataset} · {var} · валидация', 0, 'моделей'):
                 period = validation.period(dataset)
                 if period is None:
                     continue
@@ -577,6 +578,7 @@ class ValidationVisualizer(BaseVisualizer):
                         for met in ['Correlation', 'Accuracy']:
                             fname = f"ValidMap_{dataset}_{var}_{model}_{met}"
                             self._save_map_netcdf_and_png(metrics, met, fname, dataset, var, model, f'\n{coverage}')
+                        progress_update(index + 1)
                 except Exception:
                     logger.exception('Ошибка построения графиков и карт по CSV %s', path)
 

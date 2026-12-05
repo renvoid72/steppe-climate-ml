@@ -288,6 +288,7 @@ class CrossCorrelationAnalyzer(BaseVisualizer):
                         seasonal = rows.loc[rows['Date'].dt.month.isin(months)]
                         summary = self.analyze_season(seasonal, param, season, observation_period)
                         write_season_summary(report, season, summary, '  ')
+                        progress_update(index + 1)
                     report.write("\n")
 
             report.write("БЛОК 2: КРОСС-КОРРЕЛЯЦИЯ (Meteo_Fact vs CRU_Forecast)\n")
@@ -308,6 +309,7 @@ class CrossCorrelationAnalyzer(BaseVisualizer):
                             seasonal = model_rows.loc[model_rows['Date'].dt.month.isin(months)]
                             summary = self.analyze_season(seasonal, param, season, forecast_label, model=model)
                             write_season_summary(report, season, summary, '    ')
+                            progress_update(index + 1)
                         report.write("\n")
 
         print(f"   -> Сводный отчет сохранен в: {summary_path}")

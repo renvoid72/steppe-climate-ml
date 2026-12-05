@@ -75,6 +75,7 @@ class ForecastSummary:
         report_print(format_forecast_metrics(metrics))
         self.summary_table.append({**info, **values})
         self.accuracy_table.extend({**info, **row} for row in metrics)
+        return metrics
 
     def print_final_summary(self):
         if self.summary_table:
