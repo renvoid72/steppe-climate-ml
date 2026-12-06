@@ -8,6 +8,7 @@
 
 # Диагностика обучения MLP
 /diagnostics/mlp/
+/diagnostics_log1p/
 
 # Окружение и кэш Python
 .venv/
