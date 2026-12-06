@@ -7,8 +7,7 @@
 /output*/
 
 # Диагностика обучения MLP
-/diagnostics/mlp/
-/diagnostics_log1p/
+/diagnostics*/
 
 # Окружение и кэш Python
 .venv/
