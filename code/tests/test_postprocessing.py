@@ -160,33 +160,28 @@ if hidden:
             for wmo in range(4)
         ], columns=['Date', 'WMO', 'Latitude', 'Longitude', 'Fact'])
         rows = rows.assign(Model='K-Neighbors')
-        selected = rows.loc[rows['Date'].dt.year.le(2019)]
-        write_validation(self.output, 'METEO_RU', 'DTR', selected.loc[selected['Date'].dt.month != 2], 2017, 2019)
-        write_validation(self.output, 'METEO_RU', 'DTR', rows, 2017, 2020)
-        write_validation(self.output, 'METEO_RU', 'Precip', selected.loc[selected['WMO'] < 2], 2017, 2019)
+        monthly = rows.rename(columns={'Fact': 'DTR'})
+        monthly['Precip'] = monthly['DTR'].where(monthly['WMO'] < 2)
+        monthly.loc[monthly['Date'].dt.month.eq(2), 'DTR'] = np.nan
         eof_dir = self.output / 'eof'
-        validation = ValidationResults(self.output, start_year=2017, end_year_by_dataset={'METEO_RU': 2019})
         with (
             patch.multiple(eof, EOF_DIR=eof_dir, HAS_VISUALIZER=False),
+            patch.object(eof, 'load_meteo_ru_monthly', return_value=monthly),
+            patch.object(eof, 'load_cru_ceda_monthly', side_effect=FileNotFoundError),
             patch.object(eof, 'export_historical_eof_series'),
             patch.object(eof.plt, 'savefig'),
-            patch('modules.validation_results.read_validation_csv', wraps=read_validation_csv) as read_csv,
         ):
-            eof.main(validation=validation)
+            eof.main(start_year=2017, end_year=2020)
 
-        self.assertEqual([call.args[0].name for call in read_csv.call_args_list], [
-            validation_filename('METEO_RU', 'DTR', 2017, 2019),
-            validation_filename('METEO_RU', 'Precip', 2017, 2019),
-        ])
         self.assertIn('Нет наблюдений для календарных месяцев: 2', self.log.getvalue())
         self.assertIn('Недостаточно данных для 3 компонент', self.log.getvalue())
         summary = (eof_dir / 'variance_summary.txt').read_text(encoding='utf-8')
         winter, other_seasons = summary.split('СЕЗОН: Весна')
         self.assertNotIn('ЕОФ-1:', winter)
         self.assertIn('ЕОФ-1:', other_seasons)
-        self.assertIn('ПЕРИОД: 2017-2019', summary)
-        dtr = pd.read_excel(eof_dir / 'Meteo_RU_DTR_EOF_Variance_All_2017-2019.xlsx')
-        precip = pd.read_excel(eof_dir / 'Meteo_RU_Precip_EOF_Variance_All_2017-2019.xlsx')
+        self.assertIn('ПЕРИОД: 2017-2020', summary)
+        dtr = pd.read_excel(eof_dir / 'Meteo_RU_DTR_EOF_Variance_All_2017-2020.xlsx')
+        precip = pd.read_excel(eof_dir / 'Meteo_RU_Precip_EOF_Variance_All_2017-2020.xlsx')
         self.assertIn('календарных месяцев: 2', dtr.loc[0, 'Статус'])
         self.assertEqual(precip['Компонента'].tolist(), ['ЕОФ-1', 'ЕОФ-2'])
 

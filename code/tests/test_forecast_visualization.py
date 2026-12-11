@@ -399,9 +399,10 @@ class ForecastMapTest(unittest.TestCase):
         expected_counts = {(40, 50): '1', (40, 52): '2', (43.25, 51): '0', (43, 50): '2', (44, 51): '2'}
         original_savefig = Figure.savefig
 
-        for visualizer_class, filename, year, prefix in cases:
-            with self.subTest(mode=visualizer_class.__name__), TemporaryDirectory() as output:
-                visualizer = visualizer_class(output, output)
+        cases = tuple((*case, model_root) for case in cases for model_root in ('', 'lstm'))
+        for visualizer_class, filename, year, prefix, model_root in cases:
+            with self.subTest(mode=visualizer_class.__name__, model_root=model_root), TemporaryDirectory() as output:
+                visualizer = visualizer_class(output, Path(output) / model_root)
                 visualizer.geography.mask = gpd.GeoSeries([box(39, 49, 43.5, 53)], crs='EPSG:4326')
                 visualizer.csv_dir.mkdir()
                 dates = pd.to_datetime(records[['Month']].assign(Year=year, Day=1))
@@ -409,7 +410,7 @@ class ForecastMapTest(unittest.TestCase):
                 rendered = {}
 
                 def capture_map(figure, path, **kwargs):
-                    if Path(path).parent in (visualizer.out_maps_png, visualizer.out_maps_tiff):
+                    if Path(path).parent.parent in (visualizer.out_maps_png, visualizer.out_maps_tiff):
                         ax, panel = figure.axes
                         rendered[Path(path).name] = (
                             {text.xy: text.get_text() for text in ax.texts if isinstance(text, Annotation)},
@@ -436,6 +437,8 @@ class ForecastMapTest(unittest.TestCase):
                 ):
                     visualizer.run()
 
+                self.assertEqual(list(visualizer.out_maps_png.glob('*.png')), [])
+                self.assertEqual(list(visualizer.out_maps_tiff.glob('*.tif')), [])
                 metrics = save_map.call_args_list[0].args[0].set_index('WMO').sort_index()
                 self.assertEqual(metrics['N_Pairs'].tolist(), [1, 2, 0, 2, 3, 2])
                 np.testing.assert_allclose(metrics['Accuracy'], [100., 100., np.nan, 100., 100., 100.])
@@ -443,10 +446,10 @@ class ForecastMapTest(unittest.TestCase):
 
                 for metric in ('Correlation', 'Accuracy'):
                     stem = f'{prefix}_{metric}'
-                    with Image.open(visualizer.out_maps_png / f'{stem}.png') as png:
+                    with Image.open(visualizer.out_maps_png / metric.lower() / f'{stem}.png') as png:
                         self.assertEqual(png.format, 'PNG')
                         self.assertAlmostEqual(png.info['dpi'][0], 200, places=1)
-                    with Image.open(visualizer.out_maps_tiff / f'{stem}.tif') as tiff:
+                    with Image.open(visualizer.out_maps_tiff / metric.lower() / f'{stem}.tif') as tiff:
                         self.assertEqual(tiff.format, 'TIFF')
                         self.assertEqual(tiff.info['dpi'], (300, 300))
                         self.assertEqual(tiff.info['compression'], 'tiff_lzw')

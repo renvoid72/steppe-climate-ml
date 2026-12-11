@@ -2,7 +2,7 @@
 """
 Модуль математического разложения метеорологических полей методом ЕОФ (PCA).
 Задачи:
-1. Расчет ЕОФ (PCA) по четырём сезонам за общий период валидации.
+1. Расчет ЕОФ (PCA) по четырём сезонам по исходным месячным наблюдениям за 1990–2024 гг.
 2. Сохранение графиков и карт пространственных мод в сезонные подпапки.
 3. Группировка объясненной дисперсии по сезонам в variance_summary.txt.
 4. Расчет и экспорт исторических временных серий ЕОФ (PC-1, PC-2, PC-3)
@@ -11,6 +11,7 @@
    - Метеостанции РФ (с 1960 г.)
 """
 
+import argparse
 import sys
 from pathlib import Path
 import numpy as np
@@ -25,10 +26,9 @@ from modules.cru_loader import load_monthly_cru
 from modules.meteo_loader import load_monthly_meteo, meteo_input_files
 from modules.monthly_features import with_monthly_dates
 from modules.project_settings import (
-    ANALYSIS_YEAR, CRU_VERSION, VALIDATION_END_YEAR, cru_csv_path, results_dir,
+    ANALYSIS_YEAR, CRU_VERSION, VALIDATION_START_YEAR, cru_csv_path, results_dir,
 )
 from modules.run_progress import detail_print, progress_extra, progress_job, progress_update, progress_warning
-from modules.validation_results import ValidationResults, standalone_validation
 
 # --- КОНСТАНТЫ ПУТЕЙ ---
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -114,7 +114,7 @@ def eof_calendar_matrix(rows, variable, start_year, end_year):
     dates = pd.to_datetime(rows['Date']).dt.to_period('M').dt.to_timestamp()
     rows = rows.assign(Date=dates).loc[dates.isin(calendar), ['Date', 'WMO', variable]]
     values = rows.replace({variable: {np.inf: np.nan, -np.inf: np.nan}})
-    # В валидации один и тот же факт может встречаться в строках нескольких моделей.
+    # Одна ячейка соответствует станции и календарному месяцу.
     return values.groupby(['Date', 'WMO'])[variable].first().unstack('WMO').reindex(calendar)
 
 
@@ -165,7 +165,7 @@ def export_historical_eof_series(*, inputs=None):
     """Экспортирует исторические ряды компонент по регионам в Excel."""
     print("\n4. Расчет и экспорт исторических временных серий ЕОФ (PC)...")
     datasets = (
-        ('CRU_CEDA', load_cru_ceda_monthly, 1920, VALIDATION_END_YEAR),
+        ('CRU_CEDA', load_cru_ceda_monthly, 1920, ANALYSIS_YEAR),
         ('Meteo_RU', load_meteo_ru_monthly, 1960, ANALYSIS_YEAR),
     )
     progress_update(0, total=len(datasets), units='источников')
@@ -204,13 +204,13 @@ def export_historical_eof_series(*, inputs=None):
         print(f'   -> Файл успешно сохранен: {path.name}')
 
 
-def export_all_components_variance(df, out_path, period):
+def export_all_components_variance(df, out_path, period, variable):
     """Экспортирует объяснённую дисперсию всех компонент по регионам."""
     print(f'   Расчет полной таблицы объясненной дисперсии: {out_path.name}...')
     with pd.ExcelWriter(out_path, engine='openpyxl') as writer:
         for region, lon_min, lon_max in EOF_REGIONS:
             matrix = eof_calendar_matrix(
-                regional_rows(df, lon_min, lon_max), 'Fact', *period,
+                regional_rows(df, lon_min, lon_max), variable, *period,
             )
             try:
                 _, pca, _ = fit_eof(matrix)
@@ -233,7 +233,15 @@ def export_all_components_variance(df, out_path, period):
 
 # --- ОСНОВНАЯ ЛОГИКА ---
 
-def main(*, inputs=None, geography=None, validation=None):
+def main(*, inputs=None, geography=None, validation=None,
+         start_year=VALIDATION_START_YEAR, end_year=ANALYSIS_YEAR):
+    """Анализирует исходные наблюдения; validation оставлен для совместимости вызовов.
+
+    Период валидации моделей не ограничивает сезонные ЕОФ и исторические PC.
+    start_year/end_year управляют только общим периодом сезонных ЕОФ и дисперсии.
+    """
+    if start_year > end_year:
+        raise ValueError('Начало периода EOF должно быть не позже его конца.')
     detail_print(">>> СТАРТ ОБНОВЛЕННОГО МОДУЛЯ ЕОФ (PCA) С СЕЗОНАМИ И ЭКСПОРТОМ <<<\n")
     
     # Шаг 1. Создание папок
@@ -241,8 +249,13 @@ def main(*, inputs=None, geography=None, validation=None):
     
     if HAS_VISUALIZER and geography is None:
         geography = MapGeography(PROJECT_DIR)
-    if validation is None:
-        validation = ValidationResults(RESULTS_DIR)
+    period = (start_year, end_year)
+    monthly_by_dataset = {}
+    for dataset, loader in (('METEO_RU', load_meteo_ru_monthly), ('CRU_CEDA', load_cru_ceda_monthly)):
+        try:
+            monthly_by_dataset[dataset] = loader(inputs=inputs)
+        except (OSError, ValueError) as error:
+            progress_warning(f'Исходные наблюдения {dataset} пропущены: {error}')
 
     # Конфигурация для расчётов ЕОФ по сезонам
     datasets_config = [
@@ -286,24 +299,15 @@ def main(*, inputs=None, geography=None, validation=None):
     for item in datasets_config:
         with progress_job(f"{item['name']} · {item['param']}", 5, 'расчётов'):
             dataset = item['name']
-            period = validation.period(dataset)
-            if period is None:
-                print(f'   {dataset} | {item["param"]}: нет результата за запрошенный период валидации.')
+            if dataset not in monthly_by_dataset:
                 continue
             period_label = f'{period[0]}-{period[1]}'
-            csv_path = validation.path(dataset, item['param'])
             detail_print(f"\n   Обработка {item['title_ds']} | {item['title_param']} ({period_label} гг.)...")
-        
-            # 1. Загрузка данных
-            try:
-                df = validation.read(csv_path, dataset)
-            except (OSError, ValueError) as error:
-                progress_warning(f'CSV {csv_path.name} пропущен: {error}')
-                continue
+            df = monthly_by_dataset[dataset]
 
             coords_df = df[['WMO', 'Latitude', 'Longitude']].drop_duplicates(subset=['WMO'])
             wmo_to_coords = coords_df.set_index('WMO')[['Latitude', 'Longitude']].to_dict('index')
-            matrix = eof_calendar_matrix(df, 'Fact', *period)
+            matrix = eof_calendar_matrix(df, item['param'], *period)
 
             # Определение сезонов
             seasons_def = {
@@ -421,10 +425,10 @@ def main(*, inputs=None, geography=None, validation=None):
                 detail_print(f"        {s_info['name_ru']}. Сохранено карт: {saved_maps}")
 
             variance_path = EOF_DIR / item['variance_filename']
-            if period[1] != validation.end_year:
+            if period != (VALIDATION_START_YEAR, ANALYSIS_YEAR):
                 variance_path = variance_path.with_stem(f'{variance_path.stem}_{period_label}')
             progress_update(completed, 'дисперсия по регионам')
-            export_all_components_variance(df, variance_path, period)
+            export_all_components_variance(df, variance_path, period, item['param'])
             progress_update(completed + 1)
 
     # Шаг 3. Сохранение отчета по дисперсии
@@ -462,4 +466,10 @@ def main(*, inputs=None, geography=None, validation=None):
 
 
 if __name__ == '__main__':
-    main(validation=standalone_validation(RESULTS_DIR, 'Сезонный и исторический анализ EOF.'))
+    parser = argparse.ArgumentParser(description='EOF исходных месячных наблюдений, независимо от валидации моделей.')
+    parser.add_argument('--start-year', type=int, default=VALIDATION_START_YEAR,
+                        help='Начало общего периода сезонных EOF и дисперсии (по умолчанию %(default)s).')
+    parser.add_argument('--end-year', type=int, default=ANALYSIS_YEAR,
+                        help='Конец общего периода; исторические PC всегда до ANALYSIS_YEAR (по умолчанию %(default)s).')
+    args = parser.parse_args()
+    main(start_year=args.start_year, end_year=args.end_year)
