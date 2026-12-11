@@ -414,8 +414,13 @@ class BaseVisualizer:
             panel.text(0.04, 0.48 - 0.038 * len(handles), '\n'.join(notes),
                        va='top', fontsize=9, linespacing=1.6)
 
+            metric_folder = {'Correlation': 'correlation', 'Accuracy': 'accuracy'}[metric_name]
+            png_dir = self.out_maps_png / metric_folder
+            tiff_dir = self.out_maps_tiff / metric_folder
+            png_dir.mkdir(parents=True, exist_ok=True)
+            tiff_dir.mkdir(parents=True, exist_ok=True)
             save_map_images(
-                fig, self.out_maps_png / f"{filename_base}.png", self.out_maps_tiff / f"{filename_base}.tif",
+                fig, png_dir / f"{filename_base}.png", tiff_dir / f"{filename_base}.tif",
             )
             
         except Exception:

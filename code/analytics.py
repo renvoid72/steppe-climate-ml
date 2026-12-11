@@ -35,7 +35,7 @@ from modules.validation_results import ValidationResults, format_validation_cove
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 RESULTS_DIR = results_dir(PROJECT_DIR)
 ANALYTICS_DIR = RESULTS_DIR / "analytics_reports"
-FORECAST_MODELS = ('Random Forest', 'K-Neighbors', 'MLP Neural Network')
+FORECAST_MODELS = ('Random Forest', 'K-Neighbors', 'MLP Neural Network', 'LSTM Neural Network')
 FORECAST_VALUE_COLUMNS = ['Fact', *FORECAST_MODELS]
 
 # Добавляем путь к коду для импорта средств построения карт
@@ -69,14 +69,16 @@ RU_MODELS_FILE = {
     'Fact': "Факт",
     'Random Forest': "Случайный_Лес",
     'K-Neighbors': "Ближайшие_Соседи",
-    'MLP Neural Network': "Нейросеть"
+    'MLP Neural Network': "Нейросеть",
+    'LSTM Neural Network': 'LSTM'
 }
 
 RU_MODELS_TITLE = {
     'Fact': "Фактические данные",
     'Random Forest': "Модель Random Forest (RF)",
     'K-Neighbors': "Модель K-Neighbors (KNN)",
-    'MLP Neural Network': "Модель MLP Neural Network"
+    'MLP Neural Network': "Модель MLP Neural Network",
+    'LSTM Neural Network': 'Модель LSTM Neural Network'
 }
 
 
@@ -99,14 +101,22 @@ def pivot_forecasts(forecasts):
     df['Year'] = df['Date'].dt.year
     df['Month'] = df['Date'].dt.month
 
-    # Сводим таблицу
-    pivoted = df.pivot_table(
-        index=['Date', 'Year', 'Month', 'WMO', 'Latitude', 'Longitude', 'Fact'],
-        columns='Model',
-        values='Forecast'
-    ).reset_index()
+    # CSVs serialize facts with different precision (LSTM uses four decimals).
+    # Station identity must not depend on floating point fact/coordinate values.
+    keys = ['Date', 'Year', 'Month', 'WMO']
+    grouped = df.groupby(keys, dropna=False)
+    metadata = grouped[['Latitude', 'Longitude', 'Fact']].first()
+    for column in ('Latitude', 'Longitude', 'Fact'):
+        bounds = grouped[column].agg(['min', 'max'])
+        conflict = ~np.isclose(bounds['min'], bounds['max'], atol=0.0001, rtol=0, equal_nan=True)
+        if conflict.any():
+            raise ValueError(f'Несогласованные {column} для одной станции и месяца')
+    # A model contributes only finite paired observations.
+    finite_pairs = np.isfinite(df[['Fact', 'Forecast']]).all(axis=1)
+    predictions = df.loc[finite_pairs].pivot_table(index=keys, columns='Model', values='Forecast')
+    pivoted = metadata.join(predictions).reset_index()
 
-    # Проверка на наличие всех трех моделей
+    # Проверка на наличие всех четырёх моделей
     for model in FORECAST_MODELS:
         if model not in pivoted.columns:
             pivoted[model] = np.nan
@@ -138,10 +148,13 @@ def generate_excel_reports(dataset_info, evaluation_period):
     monthly_columns = ['Year', 'Month', *FORECAST_VALUE_COLUMNS, 'N_Stations']
     for index, info in enumerate(dataset_info.values()):
         progress_update(index, f"{info['dataset']} · {info['var']}", total=len(dataset_info), units='файлов')
-        raw = info['raw'].assign(Date=lambda rows: pd.to_datetime(rows['Date']))
+        raw = info['raw'].replace([np.inf, -np.inf], np.nan).assign(Date=lambda rows: pd.to_datetime(rows['Date']))
         raw['Region'] = raw['Longitude'].apply(get_macroregion)
         present_models = set(raw['Model'].dropna())
-        models = [model for model in FORECAST_MODELS if model in present_models]
+        models = list(FORECAST_MODELS)
+        missing_models = set(models) - present_models
+        if missing_models:
+            progress_warning(f"{info['dataset']} {info['var']}: нет моделей {', '.join(sorted(missing_models))}; общее сравнение будет пустым.")
         dates = pd.date_range(raw['Date'].min(), raw['Date'].max(), freq='MS') if not raw.empty else pd.DatetimeIndex([])
         var = info['var']
         dataset = info['dataset']
@@ -168,7 +181,8 @@ def generate_excel_reports(dataset_info, evaluation_period):
                 annual_table.to_excel(writer, sheet_name=sheet_name, startcol=len(monthly_columns) + 1, index=False)
 
             coverage_rows = []
-            for model, predictions in raw.groupby('Model', sort=False):
+            for model in FORECAST_MODELS:
+                predictions = raw.loc[raw['Model'].eq(model)]
                 dates = paired_predictions(predictions)['Date']
                 coverage, missing = format_validation_coverage(dates, evaluation_period, include_missing=True).splitlines()
                 coverage_rows.append((model, coverage, missing.removeprefix('Месяцы без пар: ')))
@@ -326,26 +340,12 @@ def generate_map_atlas(dataset_info, *, geography=None):
         print("ОШИБКА: Визуализатор не найден. Пропуск карт.")
         return
 
-    atlas_rows = []
-    common_months = None
-    for info in dataset_info.values():
-        pivoted = info['pivoted']
-        located = np.isfinite(pivoted[['Latitude', 'Longitude', 'Fact']]).all(axis=1)
-        has_forecast = np.isfinite(pivoted[list(FORECAST_MODELS)]).any(axis=1)
-        usable = pivoted.loc[located & has_forecast & pivoted['Year'].between(*info['period'])]
-        months = pd.PeriodIndex(usable['Date'], freq='M').unique()
-        common_months = months if common_months is None else common_months.intersection(months)
-        atlas_rows.append((info, usable))
-
-    if common_months is None or common_months.empty:
-        progress_warning('Атлас пропущен. Нет общего месяца с парами «факт — прогноз» и координатами.')
+    selection = select_atlas_year(dataset_info)
+    if selection is None:
+        progress_warning('Атлас пропущен. Нет полного общего года для обоих источников, двух показателей и всех четырёх моделей (включая LSTM).')
         return
-
-    end_year = common_months.max().year
-    sources = list(dict.fromkeys(info['dataset'] for info, _ in atlas_rows))
-    if len(sources) == 1:
-        print('   Для сравнения нужны CSV обоих источников. Атлас строится по доступному источнику.')
-    print(f'   Год атласа — {end_year}. Источники — {", ".join(sources)}.')
+    end_year, atlas_rows = selection
+    print(f'   Год атласа — {end_year}. Полные общие ряды всех четырёх моделей.')
 
     if geography is None:
         geography = MapGeography(PROJECT_DIR)
@@ -399,7 +399,7 @@ def generate_map_atlas(dataset_info, *, geography=None):
 
             points = df_slice[['Latitude', 'Longitude']].values
 
-            # 2. Строим интерполированные гриды для Fact, RF, KNN, MLP
+            # 2. Строим интерполированные гриды для Fact, RF, KNN, MLP, LSTM
             maps = {}
             ru_dataset_name = RU_DATASETS[dataset]
             
@@ -433,8 +433,11 @@ def generate_map_atlas(dataset_info, *, geography=None):
             for m, (file_name_base, da, vals) in maps.items():
                 model_title = RU_MODELS_TITLE[m]
                 
-                png_path = png_dir / f"{file_name_base}.png"
-                tiff_path = tiff_dir / f"{file_name_base}.tif"
+                category = 'facts' if m == 'Fact' else 'forecasts'
+                (png_dir / category).mkdir(parents=True, exist_ok=True)
+                (tiff_dir / category).mkdir(parents=True, exist_ok=True)
+                png_path = png_dir / category / f"{file_name_base}.png"
+                tiff_path = tiff_dir / category / f"{file_name_base}.tif"
 
                 title = f"{ru_var_title} ({model_title})\n{ru_dataset_name} | {title_time}"
                 
@@ -471,6 +474,51 @@ def generate_map_atlas(dataset_info, *, geography=None):
     print(f"\n   -> Атлас сгенерирован! Создано {total_maps} карт в форматах PNG и TIFF.")
 
 
+def load_lstm_validation(validation, dataset, var, period):
+    """Reads the same requested validation period; never substitutes standard forecasts."""
+    lstm = ValidationResults(validation.csv_dir.parent.parent / 'lstm', start_year=validation.start_year,
+                             end_year=validation.end_year,
+                             end_year_by_dataset=validation.end_year_by_dataset)
+    path = lstm.path(dataset, var)
+    try:
+        rows = lstm.read(path, dataset)
+        dates = pd.to_datetime(rows['Date'])
+        rows = rows.assign(Date=dates).loc[dates.dt.year.between(*period)]
+        rows = rows.loc[rows['Model'].eq('LSTM Neural Network')]
+        if rows.empty:
+            raise ValueError('нет строк LSTM за запрошенный период')
+        return rows
+    except (OSError, KeyError, ValueError) as error:
+        progress_warning(f'LSTM {dataset} {var}: {path.name}: {error}. Сравнение четырёх моделей недоступно.')
+        return None
+
+
+def select_atlas_year(dataset_info):
+    """Latest full year, retaining the same complete stations for every map per source/target."""
+    expected = {(dataset, var) for dataset in RU_DATASETS for var in RU_VARS}
+    by_key = {(info['dataset'], info['var']): info for info in dataset_info.values()}
+    if not expected.issubset(by_key):
+        return None
+    eligible = {}
+    common_years = None
+    for key in sorted(expected):
+        info = by_key[key]
+        rows = info['pivoted']
+        finite = np.isfinite(rows[['Latitude', 'Longitude', *FORECAST_VALUE_COLUMNS]]).all(axis=1)
+        rows = rows.loc[finite & rows['Year'].between(*info['period'])].copy()
+        keys = ['Year', 'WMO', 'Latitude', 'Longitude']
+        counts = rows.groupby(keys)['Month'].transform('nunique')
+        rows = rows.loc[counts.eq(len(FORECAST_MONTHS))]
+        years = set(rows['Year'])
+        common_years = years if common_years is None else common_years & years
+        eligible[key] = rows
+    if not common_years:
+        return None
+    year = max(common_years)
+    return year, [(by_key[key], rows.loc[rows['Year'].eq(year)].copy())
+                  for key, rows in eligible.items()]
+
+
 def main(*, inputs=None, geography=None, validation=None):
     detail_print(">>> СТАРТ РАБОТЫ АНАЛИТИЧЕСКОГО МОДУЛЯ <<<\n")
     
@@ -494,6 +542,9 @@ def main(*, inputs=None, geography=None, validation=None):
                 df_raw = validation.read(path, dataset)
                 dates = pd.to_datetime(df_raw['Date'])
                 df_raw = df_raw.assign(Date=dates).loc[dates.dt.year.between(*period)]
+                lstm_rows = load_lstm_validation(validation, dataset, var, period)
+                if lstm_rows is not None:
+                    df_raw = pd.concat([df_raw, lstm_rows], ignore_index=True)
                 df_pivoted = pivot_forecasts(df_raw)
             except (OSError, KeyError, ValueError) as error:
                 progress_warning(f'CSV {path.name} пропущен: {error}')
